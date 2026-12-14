@@ -100,11 +100,11 @@ DEFAULT_CFG = {
     "ui": {"layout": "cinema",  # cinema | feed | line
            "dock_cinema": "bottom", "dock_feed": "right", "dock_line": "top",
            "font_size": 24, "spacing": 1.15, "opacity": 0.94, "theme": "dark",
-           "rows": 3, "align": "center", "cinema_width": 70, "feed_width": 440,
-           "show_original": False, "speakers": True, "show_draft": True, "free": {}},
+           "rows": 3, "cinema_width": 70, "feed_width": 440, "speakers": True, "free": {}},
     "prices": {"realtime_min": 0.034, "transcribe_min": 0.003, "text_in_1m": 1.25, "text_out_1m": 10.0},
     "audio": {"pause_ms": 900, "max_segment_sec": 15, "min_rms": 0.004},
     "save_transcript": True,
+    "polish_transcript": False,  # аккуратный перевод фраз — только в стенограмму
 }
 ENGINE_NAMES = {
     "realtime": "OpenAI — синхронно",
@@ -455,10 +455,11 @@ class SpeakerTracker:
         self.centroids = []  # [вектор, число наблюдений]
         self.timeline = []  # (время начала, номер)
         self.starts = []  # начала всех фраз
+        self.by_start = {}  # начало фразы -> номер собеседника (когда голос уже определён)
 
     def reset(self):
         with self.lock:
-            self.centroids, self.timeline = [], []
+            self.centroids, self.timeline, self.by_start = [], [], {}
 
     def mark_start(self, t):
         """Начало любой фразы — по нему меряем, насколько перевод отстаёт от речи."""
@@ -493,14 +494,21 @@ class SpeakerTracker:
                 spk = self.timeline[-1][1] if self.timeline else 1
             else:
                 best, bd = None, 9e9
+                dists = []
                 for i, (c, _) in enumerate(self.centroids):
                     d = self._dist(vp, c)
+                    dists.append(d)
                     if d < bd:
                         best, bd = i, d
+                second = sorted(dists)[1] if len(dists) > 1 else 9e9
                 # проба (первые ~1,2 с фразы) шумнее: нового собеседника по ней заводим только
                 # при явном отличии (например, женский голос после мужского), иначе ждём всю фразу
                 thr = self.NEW_SPEAKER * (1.0 if update else 1.45)
                 if not update and best is not None and self.NEW_SPEAKER < bd <= thr:
+                    if bd < second * 0.75:  # голос явно ближе к одному из известных собеседников
+                        if t_start is not None:
+                            self.by_start[round(t_start, 2)] = best + 1
+                        return best + 1
                     return None
                 if best is None or (bd > thr and len(self.centroids) < self.MAX):
                     self.centroids.append([vp.copy(), 1])
@@ -513,10 +521,19 @@ class SpeakerTracker:
                         c[-1] = vp[-1] if c[-1] <= 0 else (1 - w) * c[-1] + w * vp[-1]
                     self.centroids[best][1] = cnt + 1
                 spk = best + 1
-            if t_start is not None and (not self.timeline or self.timeline[-1][1] != spk):
-                self.timeline.append((t_start, spk))
-                self.timeline = self.timeline[-200:]
+            if t_start is not None:
+                self.by_start[round(t_start, 2)] = spk
+                if len(self.by_start) > 300:
+                    for k in sorted(self.by_start)[:100]:
+                        del self.by_start[k]
+                if not self.timeline or self.timeline[-1][1] != spk:
+                    self.timeline.append((t_start, spk))
+                    self.timeline = self.timeline[-200:]
             return spk
+
+    def spk_for_start(self, st):
+        with self.lock:
+            return self.by_start.get(round(st, 2))
 
     def change_after(self, t_from, t_to):
         """Последняя смена собеседника в промежутке (t_from, t_to], или None."""
@@ -539,8 +556,10 @@ class SpeakerTracker:
 class Segmenter:
     """Режет поток на фразы по паузам. Через ~1,2 с речи отдаёт «пробу» для определения голоса."""
 
-    def __init__(self, rate, on_segment, on_probe=None, pause_ms=700, max_sec=12.0, min_rms=0.004):
+    def __init__(self, rate, on_segment, on_probe=None, pause_ms=700, max_sec=12.0, min_rms=0.004,
+                 on_start=None):
         self.rate = rate
+        self.on_start = on_start  # голос зазвучал — сообщаем сразу
         self.on_segment = on_segment
         self.on_probe = on_probe
         self.frame = int(rate * 0.03)
@@ -573,6 +592,8 @@ class Segmenter:
                 self.buf = self.pre + [f]
                 self.speech_frames, self.silent_run, self.probed = 1, 0, False
                 self.t_start = time.time() - len(self.buf) * 0.03
+                if self.on_start:
+                    self.on_start(self.t_start)
             else:
                 self.pre = (self.pre + [f])[-10:]
             return
@@ -617,7 +638,7 @@ class AudioRouter:
             a = self.cfg["audio"]
             self.rate = rate
             self.seg = Segmenter(rate, self._segment, self._probe, a["pause_ms"],
-                                 a["max_segment_sec"], a["min_rms"])
+                                 a["max_segment_sec"], a["min_rms"], on_start=self.tracker.mark_start)
         self.seg.feed(x)
         rt = self.rt
         if rt:
@@ -1186,9 +1207,8 @@ class Controller(threading.Thread):
             self.router.rt = self.rt
             self.rt.start()
             self.active = key
-            # Уточнение: каждая законченная фраза заново распознаётся и переводится сильной моделью,
-            # аккуратный перевод заменяет черновик синхронного режима.
-            self._start_polish()
+            if self.cfg.get("polish_transcript"):
+                self._start_polish()
             return
         try:
             self.engine = PHRASE_ENGINES[key](self.cfg, self.status, self.glossary)
@@ -1235,9 +1255,14 @@ class Controller(threading.Thread):
                 self._activate(key)
             elif key is None and self.active:
                 self._stop_current()
-            elif self.active == "realtime" and self.engine is None and \
-                    time.time() >= getattr(self, "polish_retry_at", 0) and not key_problem(self.cfg):
-                self._start_polish()
+            elif self.active == "realtime":
+                want_polish = bool(self.cfg.get("polish_transcript"))
+                if want_polish and self.engine is None and \
+                        time.time() >= getattr(self, "polish_retry_at", 0) and not key_problem(self.cfg):
+                    self._start_polish()
+                elif not want_polish and self.engine is not None:
+                    self.engine = None
+                    self.router.by_phrase = False
             try:
                 audio, spk, t_start, t_end = self.seg_q.get(timeout=0.3)
             except queue.Empty:
@@ -1288,192 +1313,123 @@ class Controller(threading.Thread):
 
 
 # ================================================================ строки субтитров
-class Captions:
-    """Собирает строки: в синхронном режиме — из кусочков перевода, в режиме по фразам — целиком."""
+class Roll:
+    """Бегущие субтитры: текст синхронного перевода только дописывается, ничего не заменяется.
+    Новый абзац — при смене собеседника (на границе предложения) или после паузы."""
 
     ENDS = (".", "?", "!", "…")
+    PAUSE = 2.5  # пауза в переводе, после которой начинаем новую строку
 
     def __init__(self, cfg, tracker, transcript):
         self.cfg, self.tracker, self.transcript = cfg, tracker, transcript
-        self.lines = []  # dict(spk, ru, en)
-        self.cur = None
+        self.paras = []  # dict(spk, text, t0, os, done)
         self.last_delta = 0.0
-        self.pending_en = ""
-        self.lag = 1.5  # насколько перевод отстаёт от речи; уточняется на ходу
-        self.next_spk = None  # сменился говорящий — переключимся на конце предложения
-        self.next_spk_t = 0.0
-        self.start_spk = None  # с какого собеседника начать следующую строку
-        self.polish = False  # True: строки синхронного режима — черновики, их заменит уточнённый перевод
-        self.drafts = []
+        self.lag = 1.5
+        self.pending_spk, self.pending_t = None, 0.0
+        self.out = []  # что дорисовать в окне: ("new", абзац) / ("text", кусок)
+        self.hold = None  # первые слова нового абзаца ждут, пока определится голос: [t, текст, начало фразы]
 
-    def _spk(self, t):
-        if not self.cfg["ui"]["speakers"]:
-            return None
-        return self.tracker.speaker_at(t - self.lag) or self.tracker.speaker_at(t)
-
-    def _new_line(self, spk, t, fixed=False):
-        st = self.tracker.last_start_before(t - 0.3)
-        line = {"spk": spk, "ru": "", "en": self.pending_en, "t0": t, "fixed": fixed,
-                "os": st if st is not None else t - 2}
-        self.pending_en = ""
-        return line
+    def cur(self):
+        return self.paras[-1] if self.paras and not self.paras[-1]["done"] else None
 
     def _spk_line(self, t0):
-        """Кому принадлежит строка, начавшаяся в t0: тому, кто последним начал говорить до неё."""
         if not self.cfg["ui"]["speakers"]:
             return None
         st = self.tracker.last_start_before(t0 - 0.3)
-        return (self.tracker.speaker_at(st + 0.01) if st is not None else None) or self._spk(t0)
+        return (self.tracker.speaker_at(st + 0.01) if st is not None else None) or \
+            self.tracker.speaker_at(t0 - self.lag) or self.tracker.speaker_at(t0)
 
     def _measure_lag(self, t):
-        """Первый кусочек после паузы: замеряем задержку от начала фразы до перевода."""
         st = self.tracker.last_start_before(t - 0.2)
         if st is not None and 0.3 < t - st < 6:
             self.lag = 0.7 * self.lag + 0.3 * (t - st)
 
-    def ru_delta(self, text, t):
+    def _start(self, spk, t):
+        self.finish()
+        st = self.tracker.last_start_before(t - 0.3)
+        p = {"spk": spk, "text": "", "t0": t, "os": st if st is not None else t - 2, "done": False}
+        self.paras.append(p)
+        if len(self.paras) > 400:
+            self.paras = self.paras[-300:]
+        self.pending_spk = None
+        self.out.append(("new", p))
+        return p
+
+    def delta(self, text, t):
         if t - self.last_delta > 1.2:
             self._measure_lag(t)
-        self._relabel()
-        if self.cur and self.cfg["ui"]["speakers"]:
-            # смена говорящего засчитывается, только если новый голос зазвучал после начала строки
-            spk = self.tracker.change_after(self.cur["os"] + 0.5, t - 0.5)
-            if spk is not None and spk != self.cur["spk"] and self.next_spk != spk:
-                self.next_spk, self.next_spk_t = spk, t
-        if not self.cur:
-            first = self.start_spk if self.start_spk is not None else self._spk_line(t)
-            self.cur = self._new_line(first, t)
-            self.pending_en, self.start_spk, self.next_spk = "", None, None
-        # говорящий сменился, а предложение всё не кончается — переносим принудительно через 2,5 с
-        if self.next_spk is not None and self.cur["ru"].strip() and t - self.next_spk_t > 2.5:
-            nxt = self.next_spk
-            self.finish()
-            self.cur = self._new_line(nxt, t)
-        if not self.cur["ru"]:
+        c = self.cur()
+        if c is not None and self.cfg["ui"]["speakers"]:
+            spk = self.tracker.change_after(c["os"] + 0.5, t - 0.5)
+            if spk is not None and spk != c["spk"] and spk != self.pending_spk:
+                self.pending_spk, self.pending_t = spk, t
+            if self.pending_spk is not None and c["text"].strip() and \
+                    (c["text"].rstrip().endswith(self.ENDS) or t - self.pending_t > 2.5):
+                c = self._start(self.pending_spk, t)
+        if c is None:
+            if self.hold is not None:
+                self.hold[1] += text
+                self.last_delta = t
+                self._release(t)
+                return
+            if self.pending_spk is None and self.cfg["ui"]["speakers"]:
+                st = self.tracker.last_start_before(t - 0.3)
+                if st is not None and self.tracker.spk_for_start(st) is None and t - st < 3:
+                    self.hold = [t, text, st]  # голос ещё определяется — подождём до 1,5 с
+                    self.last_delta = t
+                    return
+            c = self._start(self.pending_spk if self.pending_spk is not None else self._spk_line(t), t)
+        if not c["text"]:
             text = text.lstrip()
-        self.cur["ru"] += text
-        self.last_delta = t
-        # говорящий сменился и предложение закончилось — следующая строка уже за новым собеседником
-        if self.next_spk is not None and self.cur["ru"].rstrip().endswith(self.ENDS):
-            self.start_spk = self.next_spk
-            self.finish()
+        if not text:
             return
-        ru = self.cur["ru"]
-        if len(ru) > 120:  # длинный монолог — переносим по концу предложения
-            cut = max(ru.rfind(". ", 40), ru.rfind("? ", 40), ru.rfind("! ", 40))
-            if cut > 0:
-                rest = ru[cut + 2:]
-                self.cur["ru"] = ru[:cut + 1]
-                spk0 = self.cur["spk"]
-                self.finish()
-                self.cur = self._new_line(spk0, t, fixed=True)
-                self.cur["ru"] = rest
+        c["text"] += text
+        self.last_delta = t
+        self.out.append(("text", text))
 
-    def _relabel(self):
-        """Голос определяется через ~1,2 с после начала фразы — уточняем подпись задним числом."""
-        c = self.cur
-        if c and not c.get("fixed") and self.cfg["ui"]["speakers"]:
-            s0 = self._spk_line(c["t0"])
-            if s0 is not None and s0 != c["spk"]:
-                c["spk"] = s0
-                if self.next_spk == s0:
-                    self.next_spk = None
+    def _release(self, now, force=False):
+        """Отпускает придержанные слова, когда голос определился (или прошла секунда)."""
+        if self.hold is None:
+            return
+        t0, text, st = self.hold
+        spk = self.tracker.spk_for_start(st)
+        if spk is None and not force and now - t0 < 1.5:
+            return
+        self.hold = None
+        p = self._start(spk, t0)  # голос так и не определился — лучше без подписи, чем с неверной
+        text = text.lstrip()
+        if text:
+            p["text"] = text
+            self.out.append(("text", text))
 
-    def en_delta(self, text, t):
-        if self.cur and t - self.last_delta < 3:
-            self.cur["en"] += text
-        else:
-            self.pending_en = (self.pending_en + text)[-400:]
+    def add_full(self, spk, ru):
+        """Целая фраза (режимы «по фразам»)."""
+        p = self._start(spk, time.time())
+        p["text"] = ru.strip()
+        p["no_write"] = True  # в стенограмму фразу пишет окно — вместе с английским
+        self.out.append(("text", p["text"]))
+        self.finish()
+
+    def finish(self, write=True):
+        if self.hold is not None:
+            self._release(time.time(), force=True)
+        c = self.cur()
+        if c is None:
+            return
+        c["done"] = True
+        polished = self.cfg["engine"] == "realtime" and self.cfg.get("polish_transcript")
+        if write and not polished and c["text"].strip() and not c.get("no_write"):
+            self.transcript.write({"spk": c["spk"], "ru": c["text"].strip(), "en": ""})
 
     def tick(self, now):
-        self._relabel()
-        changed = self.settle(now)
-        if self.cur and self.cur["ru"].strip() and now - self.last_delta > 1.6:
+        self._release(now)
+        c = self.cur()
+        if c is not None and c["text"].strip() and now - self.last_delta > self.PAUSE:
             self.finish()
-            return True
-        return changed
-
-    SETTLE = 4.0  # столько секунд после конца строки подпись ещё может уточниться
-
-    DRAFT_TTL = 12.0  # черновик без уточнения через столько секунд становится обычной строкой
-
-    def finish(self):
-        self.next_spk = None
-        if self.cur and self.cur["ru"].strip():
-            self.cur["ru"] = self.cur["ru"].strip()
-            self.cur["en"] = self.cur["en"].strip()
-            self.cur["t_fin"] = self.cur["ts"] = time.time()
-            if self.polish:
-                self.cur["draft"] = True
-                self.drafts.append(self.cur)
-            else:
-                self.lines.append(self.cur)
-        self.cur = None
-        self._trim()
-
-    def _trim(self):
-        while len(self.lines) > 30:
-            ln = self.lines.pop(0)
-            self._write(ln)
-
-    def _write(self, ln):
-        if not ln.get("written"):
-            ln["written"] = True
-            self.transcript.write(ln)
-
-    def settle(self, now, force=False):
-        """Уточняет подписи недавних строк и записывает устоявшиеся строки в стенограмму."""
-        changed = False
-        for d in list(self.drafts):  # черновик так и не уточнился — оставляем как есть
-            if force or now - d.get("t_fin", now) > self.DRAFT_TTL:
-                self.drafts.remove(d)
-                d["draft"] = False
-                self.lines.append(d)
-                changed = True
-            elif not d.get("fixed") and self.cfg["ui"]["speakers"]:
-                s0 = self._spk_line(d["t0"])
-                if s0 is not None and s0 != d["spk"]:
-                    d["spk"] = s0
-                    changed = True
-        for ln in self.lines:
-            if ln.get("written"):
-                continue
-            if force or now - ln.get("t_fin", 0) > self.SETTLE:
-                self._write(ln)
-            elif not ln.get("fixed") and self.cfg["ui"]["speakers"] and "t0" in ln:
-                s0 = self._spk_line(ln["t0"])
-                if s0 is not None and s0 != ln["spk"]:
-                    ln["spk"] = s0
-                    changed = True
-        return changed
-
-    def add_line(self, spk, ru, en, t_start=None, t_end=None):
-        if self.polish and t_end is not None:
-            # уточнённый перевод фразы заменяет черновики, которые относятся к ней по времени
-            limit = t_end + self.lag + 0.6
-            self.drafts = [d for d in self.drafts if d["t0"] > limit]
-            if self.cur and self.cur["t0"] <= limit:
-                self.cur, self.next_spk = None, None
-        else:
-            self.finish()
-        line = {"spk": spk, "ru": ru.strip(), "en": en.strip(), "fixed": True, "t_fin": 0,
-                "ts": t_start or time.time()}
-        self.lines.append(line)
-        self._write(line)
-        self._trim()
 
     def clear(self):
         self.finish()
-        self.settle(0, force=True)
-        self.lines, self.cur, self.pending_en, self.drafts = [], None, "", []
-        self.next_spk = self.start_spk = None
-
-    def visible(self, n):
-        if self.polish and not self.cfg["ui"].get("show_draft", True):
-            return self.lines[-n:]  # «только чистовик»
-        cur = [dict(self.cur, draft=self.polish, ts=self.cur["t0"])] if self.cur and self.cur["ru"].strip() else []
-        out = self.lines[-n:] + self.drafts[-n:] + cur
-        return out[-n:]
+        self.paras, self.out, self.hold = [], [], None
 
 
 class Transcript:
@@ -1521,10 +1477,6 @@ HOTKEYS = [("toggle", 0x48, "Ctrl+Alt+H", "скрыть / показать су�
            ("pause", 0x50, "Ctrl+Alt+P", "пауза перевода (деньги не тратятся)"),
            ("clear", 0x58, "Ctrl+Alt+X", "очистить субтитры"),
            ("settings", 0x53, "Ctrl+Alt+S", "настройки")]
-SAMPLE = [{"spk": 1, "ru": "Давайте вернёмся к роадмапу на следующий квартал.", "en": "Let's circle back to the roadmap for next quarter.", "ts": 0},
-          {"spk": 2, "ru": "Согласна, но сначала закроем бэклог по Redline к вертикальному срезу.", "en": "Agreed, but let's close the Redline backlog for the vertical slice first.", "ts": 0},
-          {"spk": 1, "ru": "Хорошо, тогда синк в пятницу", "en": "Okay, then a sync on Friday", "ts": 0, "draft": True}]
-
 
 def work_area(root):
     """Область экрана без панели задач."""
@@ -1576,12 +1528,12 @@ class Overlay:
         import tkinter.font as tkfont
         self.tk, self.tkfont = tk, tkfont
         self.cfg, self.ctl, self.ui_q, self.tracker, self.router = cfg, ctl, ui_q, tracker, router
-        self.captions = Captions(cfg, tracker, Transcript(cfg))
+        self.transcript = Transcript(cfg)
+        self.roll = Roll(cfg, tracker, self.transcript)
         self.names = {}  # номер собеседника -> имя, которое вписала пользовательница
         self.dev, self.last_level_t = "", 0.0
         self.status_text, self.status_important = "", False
         self.hidden = False
-        self.preview = False
         self._key_win = self._settings = None
         self._drag = None
         self.feed_follow = True
@@ -1604,7 +1556,6 @@ class Overlay:
         r.after(100, self.poll)
         r.after(1000, self.watchdog)
         r.after(2000, self.update_cost)
-        r.bind("<Configure>", self._on_configure)
         if cfg["engine"] in ("realtime", "openai") and key_problem(cfg):
             r.after(800, self.ask_key)
         if CFG_PROBLEM:
@@ -1626,7 +1577,7 @@ class Overlay:
         return self.names.get(spk) or f"Собеседник {spk}"
 
     def build(self):
-        """(Пере)строит окно под выбранный вид."""
+        """(Пере)строит окно под выбранный вид. Во время работы окно не меняет размер."""
         tk, u, th = self.tk, self.cfg["ui"], self.th
         for w in self.root.winfo_children():
             if not isinstance(w, tk.Toplevel):
@@ -1635,64 +1586,48 @@ class Overlay:
         r.configure(bg=th["bg"])
         r.attributes("-alpha", max(0.4, min(1.0, float(u["opacity"]))))
         layout = u["layout"]
-        fs = int(u["font_size"])
         f = self.family
-        self.meta_font = (f, max(8, int(fs * 0.36)))
+        self.fs = int(u["font_size"]) if layout != "feed" else max(11, int(int(u["font_size"]) * 0.75))
+        self.meta_font = (f, 9)
 
-        if layout == "line":
-            row = tk.Frame(r, bg=th["bg"])
-            row.pack(fill="both", expand=True, padx=14)
-            self.line_name = tk.Label(row, bg=th["bg"], font=(f, max(9, int(fs * 0.55)), "bold"))
-            self.line_name.pack(side="left", padx=(0, 10))
-            self.line_text = tk.Label(row, bg=th["bg"], fg=th["text"], font=(f, fs), anchor="w")
-            self.line_text.pack(side="left", fill="x", expand=True)
-            self.st = tk.Label(row, bg=th["bg"], fg=th["meta"], font=self.meta_font, anchor="e")
-            self.st.pack(side="right", padx=(10, 0))
-            self.au = tk.Label(row, bg=th["bg"], fg=th["meta"], font=self.meta_font)
-            self.au.pack(side="right", padx=(10, 0))
-            self.text = None
-            self.grip = None
-            widgets = (r, row, self.line_name, self.line_text, self.st, self.au)
-        else:
-            bar = tk.Frame(r, bg=th["bg"])
-            bar.pack(fill="x", side="bottom")
-            self.st = tk.Label(bar, bg=th["bg"], fg=th["meta"], anchor="w", font=self.meta_font)
-            self.st.pack(side="left", padx=(18, 6), pady=(0, 5), fill="x", expand=True)
-            self.grip = None
-            if self.dock() == "free":
-                self.grip = tk.Label(bar, text="◢", bg=th["bg"], fg=th["dim"], font=(f, 11))
-                for cur in ("size_nw_se", "bottom_right_corner", "sizing"):
-                    try:
-                        self.grip.configure(cursor=cur)
-                        break
-                    except tk.TclError:
-                        pass
-                self.grip.pack(side="right", padx=(4, 4))
-                self.grip.bind("<ButtonPress-1>", self.start_resize)
-                self.grip.bind("<B1-Motion>", self.resize)
-                self.grip.bind("<ButtonRelease-1>", self.end_drag)
-                self.grip.bind("<Button-3>", self.menu)
-            self.au = tk.Label(bar, bg=th["bg"], fg=th["meta"], anchor="e", font=self.meta_font)
-            self.au.pack(side="right", padx=(0, 14), pady=(0, 5))
-            body = tk.Frame(r, bg=th["bg"])
-            body.pack(fill="both", expand=True, side="top")
-            self.text = tk.Text(body, bg=th["bg"], fg=th["text"], bd=0, highlightthickness=0, wrap="word",
-                                padx=18 if layout == "feed" else 26, pady=10, cursor="arrow", takefocus=0,
-                                font=(f, fs if layout != "feed" else max(11, int(fs * 0.72))))
-            if layout == "feed":
-                sb = tk.Scrollbar(body, command=self._feed_scroll, width=10)
-                sb.pack(side="right", fill="y")
-                self.text.configure(yscrollcommand=sb.set)
-                self.scrollbar = sb
-            self.text.pack(fill="both", expand=True, side="left")
-            self.text.bind("<MouseWheel>", self._wheel_scroll)
-            self.text.bind("<Button-4>", lambda e: self._wheel_scroll(e, -1))
-            self.text.bind("<Button-5>", lambda e: self._wheel_scroll(e, 1))
-            self.line_name = self.line_text = None
-            widgets = (r, bar, body, self.text, self.st, self.au)
-            self._style_text()
+        bar = self.bar = tk.Frame(r, bg=th["bg"])
+        bar.pack(fill="x", side="bottom")
+        self.st = tk.Label(bar, bg=th["bg"], fg=th["meta"], anchor="w", font=self.meta_font)
+        self.st.pack(side="left", padx=(18, 6), pady=(0, 4), fill="x", expand=True)
+        self.grip = None
+        if self.dock() == "free":
+            self.grip = tk.Label(bar, text="◢", bg=th["bg"], fg=th["dim"], font=(f, 10))
+            for cur in ("size_nw_se", "bottom_right_corner", "sizing"):
+                try:
+                    self.grip.configure(cursor=cur)
+                    break
+                except tk.TclError:
+                    pass
+            self.grip.pack(side="right", padx=(4, 4))
+            self.grip.bind("<ButtonPress-1>", self.start_resize)
+            self.grip.bind("<B1-Motion>", self.resize)
+            self.grip.bind("<ButtonRelease-1>", self.end_drag)
+            self.grip.bind("<Button-3>", self.menu)
+        self.au = tk.Label(bar, bg=th["bg"], fg=th["meta"], anchor="e", font=self.meta_font)
+        self.au.pack(side="right", padx=(0, 14), pady=(0, 4))
 
-        for w in widgets:
+        body = tk.Frame(r, bg=th["bg"])
+        body.pack(fill="both", expand=True, side="top")
+        self.pady = 8
+        self.text = tk.Text(body, bg=th["bg"], fg=th["old"], bd=0, highlightthickness=0, wrap="word",
+                            padx=20, pady=self.pady, cursor="arrow", takefocus=0, font=(f, self.fs),
+                            spacing1=0, spacing2=0, spacing3=0)
+        if layout == "feed":
+            sb = tk.Scrollbar(body, command=self._feed_scroll, width=10)
+            sb.pack(side="right", fill="y")
+            self.text.configure(yscrollcommand=sb.set)
+        self.text.pack(fill="both", expand=True, side="left")
+        self.text.bind("<MouseWheel>", self._wheel_scroll)
+        self.text.bind("<Button-4>", lambda e: self._wheel_scroll(e, -1))
+        self.text.bind("<Button-5>", lambda e: self._wheel_scroll(e, 1))
+        self._style_text()
+
+        for w in (r, bar, body, self.text, self.st, self.au):
             w.bind("<ButtonPress-1>", self.start_drag)
             w.bind("<B1-Motion>", self.drag)
             w.bind("<ButtonRelease-1>", self.end_drag)
@@ -1703,47 +1638,38 @@ class Overlay:
         self.place()
         self._show_status()
         self.show_level(0.0)
-        self.render()
-        self.root.after(60, self.render)  # ещё раз, когда окно примет новый размер
+        self.redraw()
 
     def _style_text(self):
+        """Один шрифт и один размер для всего текста; прошлое отличается только цветом."""
         t, u, th, f = self.text, self.cfg["ui"], self.th, self.family
-        fs = int(u["font_size"]) if u["layout"] != "feed" else max(11, int(int(u["font_size"]) * 0.72))
-        sp = float(u["spacing"])
-        name_fs = max(9, int(fs * 0.5))
-        just = "center" if (u["layout"] == "cinema" and u["align"] == "center") else "left"
-        gap = int(fs * 0.45 * sp)
-        t.tag_configure("cur", foreground=th["text"], font=(f, fs), spacing2=int(fs * 0.18 * sp))
-        t.tag_configure("old", foreground=th["old"], font=(f, int(fs * 0.86)), spacing2=int(fs * 0.15 * sp))
-        t.tag_configure("draft", foreground=th["draft"], font=(f, fs, "italic"), spacing2=int(fs * 0.18 * sp))
-        t.tag_configure("draft_old", foreground=th["draft_old"], font=(f, int(fs * 0.86), "italic"))
-        t.tag_configure("en", foreground=th["en"], font=(f, max(9, int(fs * 0.48))), spacing1=2)
-        t.tag_configure("time", foreground=th["time"], font=(f, max(8, int(fs * 0.4))))
-        t.tag_configure("hint", foreground=th["dim"], font=(f, int(fs * 0.8)))
-        t.tag_configure("just", justify=just)
-        t.tag_configure("entry", spacing1=gap)
-        t.tag_configure("first", spacing1=0)
+        fs = self.fs
+        self.gap = int(fs * 0.35 * float(u["spacing"]))  # межстрочный интервал — одинаковый у всех строк
+        t.configure(spacing1=self.gap, spacing2=self.gap)
+        t.tag_configure("old", foreground=th["old"])
+        t.tag_configure("cur", foreground=th["text"])
+        t.tag_configure("hint", foreground=th["dim"])
         for i, col in th["spk"].items():
-            t.tag_configure(f"name{i}", foreground=col, font=(f, name_fs, "bold"))
-        t.tag_raise("first")
+            t.tag_configure(f"name{i}", foreground=col, font=(f, fs, "bold"))
+        t.tag_raise("cur")
+
+    def line_px(self):
+        return self.tkfont.Font(family=self.family, size=self.fs).metrics("linespace") + self.gap
+
+    def rows(self):
+        u = self.cfg["ui"]
+        return 1 if u["layout"] == "line" else max(1, int(u["rows"]))
 
     # ------------------------------------------------------------ размещение
     def dock(self):
         u = self.cfg["ui"]
         return u.get(f"dock_{u['layout']}", "free")
 
-    def _auto_height(self):
-        u = self.cfg["ui"]
-        fs, sp = int(u["font_size"]), float(u["spacing"])
-        line_px = self.tkfont.Font(family=self.family, size=fs).metrics("linespace")
-        name_px = self.tkfont.Font(family=self.family, size=max(9, int(fs * 0.5))).metrics("linespace")
-        meta_px = self.tkfont.Font(family=self.family, size=self.meta_font[1]).metrics("linespace")
-        if u["layout"] == "line":
-            return int(line_px * 1.5)
-        rows = int(u["rows"])  # сколько реплик помещается
-        entry = line_px + int(fs * 0.45 * sp) + (name_px if u["speakers"] else 0) + \
-            (name_px if u["show_original"] else 0)
-        return int(rows * entry + line_px * 0.6 + 2 * 10 + meta_px + 12)
+    def _fixed_height(self):
+        """Высота ровно под N строк текста — без обрезанных строк сверху."""
+        self.root.update_idletasks()
+        bar_h = self.bar.winfo_reqheight()
+        return self.rows() * self.line_px() + 2 * self.pady + bar_h
 
     def place(self):
         u = self.cfg["ui"]
@@ -1752,7 +1678,7 @@ class Overlay:
         free = (u.get("free") or {}).get(lay)
         if lay == "cinema":
             w = int(W * max(30, min(100, int(u["cinema_width"]))) / 100)
-            h = self._auto_height()
+            h = self._fixed_height()
             x = X + (W - w) // 2
             y = Y + 24 if dock == "top" else Y + H - h - 24
         elif lay == "feed":
@@ -1761,131 +1687,76 @@ class Overlay:
             x = X if dock == "left" else X + W - w
             y = Y
         else:
-            w, h = W, self._auto_height()
+            w, h = W, self._fixed_height()
             x = X
             y = Y if dock == "top" else Y + H - h
         if dock == "free" and free:
             x, y, w, _h = free
-            h = h if lay == "cinema" else _h  # высоту «Кино» всегда задаёт число реплик
+            h = h if lay != "feed" else _h  # высоту «Кино» и «Строки» задаёт число строк
             x = max(X - w + 80, min(x, X + W - 80))
             y = max(Y, min(y, Y + H - 40))
         self.root.geometry(f"{int(w)}x{int(h)}+{int(x)}+{int(y)}")
 
-    def _on_configure(self, e):
-        if e.widget is self.root:
-            self.root.after_idle(self.render)
+    # ------------------------------------------------------------ отрисовка: только дописываем
+    def _pad(self):
+        """Пустые строки сверху, чтобы первые слова появлялись внизу плашки."""
+        n = self.rows() if self.cfg["ui"]["layout"] != "feed" else 60
+        self.text.insert("end", "\n" * max(0, n - 1))
 
-    # ------------------------------------------------------------ отрисовка
-    def _lines_to_show(self, n):
-        if self.preview and not self.captions.lines and not self.captions.drafts and not self.captions.cur:
-            return [dict(x) for x in SAMPLE][-n:]
-        return self.captions.visible(n)
-
-    def render(self):
-        u = self.cfg["ui"]
-        if u["layout"] == "line":
-            return self._render_line()
+    def redraw(self):
+        """Полная перерисовка — только при смене настроек, очистке или переименовании."""
         t = self.text
-        if t is None or not t.winfo_exists():
-            return
-        lay = u["layout"]
-        n = 200 if lay == "feed" else 8
-        lines = self._lines_to_show(n)
-        if lay == "feed" and not self.feed_follow:
-            pos = t.yview()
-        self._fill(lines, feed=(lay == "feed"))
-        avail = t.winfo_height() - 2 * int(t.cget("pady"))
-        if lay != "feed":  # в «Кино» — только то, что помещается целиком
-            while len(lines) > 1 and avail > 20 and self._overflows():
-                lines = lines[1:]
-                self._fill(lines, feed=False)
-        gap = max(0, avail - self._content_height() - 4)  # прижимаем текст к низу
-        t.tag_configure("first", spacing1=gap if lay != "feed" or gap > 0 else 0)
-        if lay == "feed" and not self.feed_follow:
-            t.yview_moveto(pos[0])
-        else:
-            t.see("end")
-
-    def _fill(self, lines, feed=False):
-        t, u = self.text, self.cfg["ui"]
         t.configure(state="normal")
         t.delete("1.0", "end")
-        t.tag_configure("first", spacing1=0)
-        if not lines:
-            t.insert("end", "Жду английскую речь…", ("hint", "just", "entry", "first"))
-        show_en, speakers = u["show_original"], u["speakers"]
-        prev_spk = None
-        for i, ln in enumerate(lines):
-            last = i == len(lines) - 1
-            head = ("just", "entry", "first") if i == 0 else ("just", "entry")
-            if i:
-                t.insert("end", "\n", ("just",))
-            spk = ln.get("spk")
-            same = spk == prev_spk and spk is not None  # имя — только при смене говорящего
-            if speakers and spk and not same:
-                t.insert("end", self.spk_name(spk), (f"name{spk}", f"spkname{spk}") + head)
-                if feed and ln.get("ts"):
-                    t.insert("end", "   " + time.strftime("%H:%M", time.localtime(ln["ts"])), ("time",) + head)
-                t.insert("end", "\n", (f"name{spk}",) + head)  # перенос мелким шрифтом, иначе строка имени высокая
-                head = ("just",)
-            prev_spk = spk
-            if ln.get("draft"):
-                style = "draft" if last else "draft_old"
-            elif feed:
-                style = "cur" if i >= len(lines) - 2 else "old"
-            else:
-                style = "cur" if last else "old"
-            t.insert("end", ln["ru"], (style,) + head)
-            if show_en and ln.get("en") and not ln.get("draft"):
-                t.insert("end", "\n" + ln["en"], ("en", "just"))
+        self._pad()
+        self._prev_spk = None
+        paras = self.roll.paras[-300:]
+        if not paras:
+            t.insert("end", "Жду английскую речь…", ("hint",))
+            self._hint = True
+        else:
+            self._hint = False
+            for p in paras:
+                self._new_para(p, live=False)
+                t.insert("end", p["text"], ("old", "cur") if p is paras[-1] and not p["done"] else ("old",))
         t.configure(state="disabled")
-
-    def _overflows(self):
-        """Не помещается ли текст: прокручиваем к концу и смотрим, виден ли самый верх."""
-        t = self.text
-        t.update_idletasks()
         t.see("end")
-        return t.yview()[0] > 0.0005 or self._content_height() > t.winfo_height() - 2 * int(t.cget("pady"))
+        self.feed_follow = True
 
-    def _content_height(self):
+    def _new_para(self, p, live=True):
         t = self.text
-        try:
-            t.update_idletasks()
-            top, bot = t.yview()
-            vis = t.winfo_height() - 2 * int(t.cget("pady"))
-            return int(vis / max(bot - top, 1e-3)) if bot - top < 0.999 else self._exact_height()
-        except Exception:
-            return 0
+        if getattr(self, "_hint", False):
+            t.delete("end-1c linestart", "end-1c")  # убираем «Жду английскую речь…»
+            self._hint = False
+        t.tag_remove("cur", "1.0", "end")  # прошлые реплики — только приглушаем цвет, без сдвигов
+        if t.get("end-2c", "end-1c") not in ("\n", ""):
+            t.insert("end", "\n")
+        spk = p.get("spk")
+        if self.cfg["ui"]["speakers"] and spk and spk != self._prev_spk:
+            t.insert("end", self.spk_name(spk) + "   ", (f"name{spk}", f"spkname{spk}"))
+        self._prev_spk = spk if spk else self._prev_spk
 
-    def _exact_height(self):
-        try:
-            r = self.text.count("1.0", "end", "ypixels")
-            return int(r[0] if isinstance(r, tuple) else r)
-        except Exception:
-            return 0
-
-    def _render_line(self):
-        u, th = self.cfg["ui"], self.th
-        lines = self._lines_to_show(1)
-        if not lines:
-            self.line_name.configure(text="")
-            self.line_text.configure(text="Жду английскую речь…", fg=th["dim"],
-                                     font=(self.family, int(u["font_size"])))
+    def apply_roll(self):
+        """Дорисовывает новые куски перевода в конец текста."""
+        if not self.roll.out:
             return
-        ln = lines[-1]
-        spk = ln.get("spk")
-        self.line_name.configure(text=self.spk_name(spk) if (u["speakers"] and spk) else "",
-                                 fg=th["spk"].get(spk, th["meta"]))
-        fs = int(u["font_size"])
-        font = (self.family, fs, "italic") if ln.get("draft") else (self.family, fs)
-        txt = ln["ru"]
-        width = max(100, self.line_text.winfo_width())
-        fnt = self.tkfont.Font(family=self.family, size=fs)
-        if fnt.measure(txt) > width:  # не влезает — показываем конец фразы
-            while txt and fnt.measure("…" + txt) > width:
-                txt = txt[max(1, len(txt) // 12):]
-            txt = "…" + txt
-        self.line_text.configure(text=txt, fg=th["draft"] if ln.get("draft") else th["text"], font=font)
+        t = self.text
+        t.configure(state="normal")
+        for kind, val in self.roll.out:
+            if kind == "new":
+                self._new_para(val)
+            else:
+                t.insert("end", val, ("old", "cur"))
+        self.roll.out = []
+        lines = int(t.index("end-1c").split(".")[0])
+        if lines > 3000:  # очень длинный звонок — убираем самое старое
+            t.delete("1.0", f"{lines - 2000}.0")
+        t.configure(state="disabled")
+        if self.cfg["ui"]["layout"] != "feed" or self.feed_follow:
+            t.see("end")
+
+    def render(self):
+        self.apply_roll()
 
     # ------------------------------------------------------------ лента: прокрутка
     def _feed_scroll(self, *args):
@@ -2019,7 +1890,7 @@ class Overlay:
         self.router.paused = not self.router.paused
         if self.router.paused:
             self.router.idle()
-            self.captions.finish()
+            self.roll.finish()
             rt = self.ctl.rt
             if rt:  # сразу перестаём досылать тишину — она тоже оплачивается
                 with rt.lock:
@@ -2068,13 +1939,13 @@ class Overlay:
     def reset_speakers(self):
         self.tracker.reset()
         self.names = {}
-        self.captions.finish()
+        self.roll.finish()
         self.set_status("новый звонок: собеседники сброшены")
-        self.render()
+        self.redraw()
 
     def clear(self):
-        self.captions.clear()
-        self.render()
+        self.roll.clear()
+        self.redraw()
 
     def open_transcripts(self):
         d = os.path.join(BASE, "transcripts")
@@ -2146,7 +2017,7 @@ class Overlay:
             else:
                 self.names.pop(spk, None)
             w.destroy()
-            self.render()
+            self.redraw()
 
         ent.bind("<Return>", ok)
         row = tk.Frame(w)
@@ -2231,37 +2102,37 @@ class Overlay:
                     {"toggle": self.toggle_hidden, "pause": self.toggle_pause, "clear": self.clear,
                      "settings": self.open_settings}[msg[1]]()
                 elif kind == "polish":
-                    self.captions.polish = msg[1]
-                    if not msg[1]:
-                        self.captions.settle(now, force=True)
+                    pass
                 elif kind == "ru_delta":
                     if self.status_important:
                         self.set_status("")
-                    self.captions.ru_delta(msg[1], msg[2])
+                    self.roll.delta(msg[1], msg[2])
                     changed = True
                 elif kind == "en_delta":
-                    self.captions.en_delta(msg[1], msg[2])
+                    pass
                 elif kind == "line":
                     _, spk, ru, en, lat, t_start, t_end = msg
                     if self.status_important:
                         self.status_text, self.status_important = "", False
-                    self.captions.add_line(spk, ru, en, t_start, t_end)
-                    log(f"Чистовик через {lat:.1f} с после конца фразы")
-                    changed = True
+                    if self.cfg["engine"] == "realtime":
+                        # аккуратный перевод фразы — только в стенограмму, на экране его нет
+                        self.transcript.write({"spk": spk, "ru": ru, "en": en})
+                    else:
+                        self.roll.add_full(spk, ru)
+                        self.transcript.write({"spk": spk, "ru": ru, "en": en})
+                        changed = True
         except queue.Empty:
             pass
-        if self.captions.tick(now):
-            changed = True
-        if changed and not self.hidden:
-            self.render()
+        self.roll.tick(now)
+        if (changed or self.roll.out) and not self.hidden:
+            self.apply_roll()
         self.root.after(60, self.poll)
 
     def run(self):
         try:
             self.root.mainloop()
         finally:
-            self.captions.finish()
-            self.captions.settle(0, force=True)
+            self.roll.finish()
 
 
 class SettingsWindow:
@@ -2277,8 +2148,6 @@ class SettingsWindow:
         w.attributes("-topmost", True)
         w.resizable(False, False)
         w.protocol("WM_DELETE_WINDOW", self.close)
-        ov.preview = True
-        ov.render()
         f = ov.family
         pad = {"padx": 14, "pady": 3}
         nb = ttk.Notebook(w)
@@ -2305,7 +2174,7 @@ class SettingsWindow:
                 ("font_size", "Размер текста", 12, 60, 1, "{:.0f}"),
                 ("spacing", "Межстрочный интервал", 0.8, 2.0, 0.05, "{:.2f}"),
                 ("opacity", "Непрозрачность фона", 0.4, 1.0, 0.01, "{:.0%}"),
-                ("rows", "Реплик на экране (Кино)", 1, 6, 1, "{:.0f}"),
+                ("rows", "Строк текста (Кино)", 1, 8, 1, "{:.0f}"),
                 ("cinema_width", "Ширина плашки «Кино», % экрана", 30, 100, 1, "{:.0f}"),
                 ("feed_width", "Ширина ленты, пикселей", 260, 900, 10, "{:.0f}")):
             ttk.Label(p1, text=label).grid(row=r, column=0, sticky="w", **pad)
@@ -2327,25 +2196,11 @@ class SettingsWindow:
         ttk.Radiobutton(tf, text="Светлая", value="light", variable=self.v_theme,
                         command=lambda: ov.set_ui("theme", self.v_theme.get())).pack(side="left", padx=10)
         r += 1
-        ttk.Label(p1, text="Текст в «Кино»", font=(f, 10, "bold")).grid(row=r, column=0, sticky="w", **pad)
-        self.v_align = tk.StringVar(value=u["align"])
-        af = ttk.Frame(p1)
-        af.grid(row=r, column=1, columnspan=2, sticky="w")
-        ttk.Radiobutton(af, text="По центру", value="center", variable=self.v_align,
-                        command=lambda: ov.set_ui("align", self.v_align.get())).pack(side="left")
-        ttk.Radiobutton(af, text="По левому краю", value="left", variable=self.v_align,
-                        command=lambda: ov.set_ui("align", self.v_align.get())).pack(side="left", padx=10)
-        r += 1
-        self.checks = {}
-        for key, label in (("speakers", "Подписывать собеседников (щелчок по имени — переименовать)"),
-                           ("show_draft", "Показывать черновик, пока человек говорит"),
-                           ("show_original", "Показывать английский оригинал")):
-            var = tk.BooleanVar(value=bool(u[key]))
-            ttk.Checkbutton(p1, text=label, variable=var,
-                            command=lambda k=key, v=var: ov.set_ui(k, bool(v.get()))).grid(
-                row=r, column=0, columnspan=3, sticky="w", **pad)
-            self.checks[key] = var
-            r += 1
+        var = tk.BooleanVar(value=bool(u["speakers"]))
+        ttk.Checkbutton(p1, text="Подписывать собеседников (щелчок по имени — переименовать)", variable=var,
+                        command=lambda v=var: ov.set_ui("speakers", bool(v.get()))).grid(
+            row=r, column=0, columnspan=3, sticky="w", **pad)
+        self.checks = {"speakers": var}
 
         # ---------- вкладка «Перевод»
         p2 = ttk.Frame(nb, padding=8)
@@ -2361,6 +2216,10 @@ class SettingsWindow:
         for i, (k, (nm, _)) in enumerate(TOPICS.items()):
             ttk.Radiobutton(p2, text=nm, value=k, variable=self.v_topic, command=self.on_topic).grid(
                 row=7 + i, column=0, columnspan=2, sticky="w", padx=24)
+        self.v_polish = tk.BooleanVar(value=bool(ov.cfg.get("polish_transcript")))
+        ttk.Checkbutton(p2, text="Аккуратный перевод фраз в стенограмму (на экране не показывается, ≈ +$0,3/час)",
+                        variable=self.v_polish, command=self.on_polish).grid(
+            row=11, column=0, columnspan=3, sticky="w", **pad)
         ttk.Label(p2, text="Ключ OpenAI", font=(f, 10, "bold")).grid(row=12, column=0, sticky="w", **pad)
         kf = ttk.Frame(p2)
         kf.grid(row=13, column=0, columnspan=2, sticky="w", padx=24)
@@ -2431,14 +2290,16 @@ class SettingsWindow:
         save_cfg(self.ov.cfg)
         self.ov.build()
 
+    def on_polish(self):
+        self.ov.cfg["polish_transcript"] = bool(self.v_polish.get())
+        save_cfg(self.ov.cfg)
+
     def on_topic(self):
         self.ov.cfg["topic"] = self.v_topic.get()
         save_cfg(self.ov.cfg)
 
     def close(self):
-        self.ov.preview = False
         self.win.destroy()
-        self.ov.render()
 
 
 # ================================================================ запуск
