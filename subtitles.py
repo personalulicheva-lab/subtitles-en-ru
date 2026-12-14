@@ -45,10 +45,16 @@ def _writable(d):
         return False
 
 
-if not _writable(BASE):  # exe лежит в C:\ или Program Files — пишем в профиль пользователя
+APP_DIR = BASE  # где лежит программа
+# Настройки, ключ, словарь и стенограммы — всегда в постоянной папке пользователя: так они не
+# пропадают, если .exe запускают прямо из архива (Windows распаковывает его во временную папку).
+if sys.platform == "win32" or getattr(sys, "frozen", False):
     BASE = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "SubtitlesEN-RU")
-    os.makedirs(BASE, exist_ok=True)
+elif not _writable(BASE):
+    BASE = os.path.join(os.path.expanduser("~"), ".subtitles-en-ru")
+os.makedirs(BASE, exist_ok=True)
 CFG_PATH = os.path.join(BASE, "config.json")
+GLOSSARY_PATH = os.path.join(BASE, "glossary.txt")
 LOG_PATH = os.path.join(BASE, "subtitles.log")
 _log_lock = threading.Lock()
 
@@ -89,10 +95,15 @@ DEFAULT_CFG = {
     },
     "yandex": {"api_key": "", "folder_id": ""},
     "local": {"whisper_model": "small.en", "device": "auto"},
-    "glossary": {"roadmap": "дорожная карта"},
-    "ui": {"font_size": 26, "show_original": False, "speakers": True, "opacity": 0.97,
-           "width": 1000, "height": 190, "x": None, "y": None},
-    "audio": {"pause_ms": 700, "max_segment_sec": 12, "min_rms": 0.004},
+    "glossary": {},  # дополнительно к glossary.txt
+    "topic": "product",
+    "ui": {"layout": "cinema",  # cinema | feed | line
+           "dock_cinema": "bottom", "dock_feed": "right", "dock_line": "top",
+           "font_size": 24, "spacing": 1.15, "opacity": 0.94, "theme": "dark",
+           "rows": 3, "align": "center", "cinema_width": 70, "feed_width": 440,
+           "show_original": False, "speakers": True, "show_draft": True, "free": {}},
+    "prices": {"realtime_min": 0.034, "transcribe_min": 0.003, "text_in_1m": 1.25, "text_out_1m": 10.0},
+    "audio": {"pause_ms": 550, "max_segment_sec": 12, "min_rms": 0.004},
     "save_transcript": True,
 }
 ENGINE_NAMES = {
@@ -114,8 +125,22 @@ def deep_merge(base, extra):
     return out
 
 
+def _migrate_old_files():
+    """Переносит настройки и словарь, которые прошлые версии хранили рядом с программой."""
+    import shutil
+    for name in ("config.json", "glossary.txt"):
+        old, new = os.path.join(APP_DIR, name), os.path.join(BASE, name)
+        if old != new and os.path.exists(old) and not os.path.exists(new):
+            try:
+                shutil.copy2(old, new)
+                log(f"Перенесён {name} из папки программы")
+            except Exception:
+                log_exc(f"Не удалось перенести {name}")
+
+
 def load_cfg():
     global CFG_PROBLEM
+    _migrate_old_files()
     raw = {}
     if os.path.exists(CFG_PATH):
         try:
@@ -139,6 +164,14 @@ def load_cfg():
         cfg["audio"] = dict(DEFAULT_CFG["audio"])
     for k in ("mode", "cloud_provider"):
         cfg.pop(k, None)
+    for k in ("width", "height", "x", "y"):  # размеры окна прошлых версий
+        cfg["ui"].pop(k, None)
+    if cfg["audio"].get("pause_ms") == 700:
+        cfg["audio"]["pause_ms"] = 550
+    if cfg["ui"].get("layout") not in ("cinema", "feed", "line"):
+        cfg["ui"]["layout"] = "cinema"
+    if cfg.get("topic") not in TOPICS:
+        cfg["topic"] = "product"
     if cfg["engine"] not in ENGINE_NAMES:
         cfg["engine"] = "realtime"
     o = cfg["openai"]
@@ -156,6 +189,164 @@ def save_cfg(cfg):
             json.dump(cfg, f, ensure_ascii=False, indent=2)
     except Exception:
         log_exc("Не удалось сохранить config.json")
+
+
+DEFAULT_GLOSSARY = "# СЛОВАРЬ ДЛЯ ПЕРЕВОДА\n# версия словаря: 2\n# Одна строка — один термин:  английский = как переводить\n# Если правая часть совпадает с английским (или пустая) — слово не переводится (имена, названия).\n# Термины действуют «в рабочем смысле»: если слово сказано в другом значении, переводчик переведёт по смыслу.\n# Строка «тема:» — дополнительное пояснение, о чём разговоры (основная тема выбирается в настройках).\n# Строки с # — комментарии. Правки подхватываются сами, перезапуск программы не нужен.\n# Дописывайте сюда имена коллег, названия фич, уровней, персонажей — так их будут лучше распознавать.\n\nтема: компания Neki делает игру Spine; Redline — главная героиня игры.\n\n# ================= ИМЕНА И НАЗВАНИЯ (не переводить)\nNeki = Neki\nSpine = Spine\nRedline = Redline\nStar = Star\nSun = Sun\n3C = 3C\nJira = Jira\nConfluence = Confluence\nMiro = Miro\nFigma = Figma\nSlack = Slack\nNotion = Notion\nGoogle Docs = Google Docs\nGitHub = GitHub\nGitLab = GitLab\nPerforce = Perforce\nUnity = Unity\nUnreal = Unreal\nUnreal Engine = Unreal Engine\nSteam = Steam\nEpic Games Store = Epic Games Store\nPlayStation = PlayStation\nXbox = Xbox\nNintendo Switch = Nintendo Switch\nApp Store = App Store\nGoogle Play = Google Play\nDiscord = Discord\nTwitch = Twitch\nYouTube = YouTube\nZoom = Zoom\nTeams = Teams\n\n# ================= СОЗВОНЫ И ПРОЦЕССЫ\nmeeting = встреча\ncall = созвон\nsync = синк\nsync up = синхронизироваться\ncatch-up = созвон\none-on-one = один на один\n1:1 = один на один\nall-hands = общий созвон\ntown hall = общее собрание\nstand-up = стендап\nstandup = стендап\ndaily = дейли\ndaily stand-up = дейли\nweekly = еженедельная встреча\nretro = ретро\nretrospective = ретроспектива\nplanning = планирование\nsprint planning = планирование спринта\nsprint = спринт\nsprint goal = цель спринта\nsprint review = ревью спринта\nreview = ревью\ndemo = демо\ngrooming = груминг\nbacklog grooming = груминг бэклога\nrefinement = груминг\nkickoff = кикофф\nkick-off = кикофф\nworkshop = воркшоп\nbrainstorm = брейншторм\npostmortem = постмортем\npost-mortem = постмортем\nagenda = повестка\naction items = экшен-айтемы\naction item = экшен-айтем\ntakeaways = выводы\nnext steps = следующие шаги\nfollow-up = фоллоуап\nfollow up = вернуться к вопросу\nrecap = краткое резюме\nminutes = протокол встречи\nnotes = заметки\ndeadline = дедлайн\ndue date = срок\nmilestone = майлстоун\ntimeline = таймлайн\nschedule = график\nroadmap = роадмап\nbacklog = бэклог\nscope = скоуп\nscope creep = расползание скоупа\ndescope = урезать скоуп\nestimate = оценка\nestimation = оценка\nstory points = стори поинты\nvelocity = велосити\ncapacity = ресурс команды\nbandwidth = ресурс\npriority = приоритет\nprioritize = приоритизировать\nblocker = блокер\nblocked = заблокировано\ndependency = зависимость\nrisk = риск\nbottleneck = узкое место\nworkaround = обходное решение\ntrade-off = компромисс\ntradeoff = компромисс\ndeliverable = результат\ndeliverables = результаты\nownership = ответственность\nowner = ответственный\nstakeholder = стейкхолдер\nstakeholders = стейкхолдеры\nalignment = согласованность\naligned = на одной волне\nsign-off = согласование\napproval = одобрение\nescalate = эскалировать\nescalation = эскалация\nhandoff = передача\nhand off = передать\nonboarding = онбординг\noffboarding = офбординг\nheadcount = штат\nhiring = найм\nOKR = OKR\nOKRs = OKR\nKPI = KPI\nKPIs = KPI\nKanban = канбан\nScrum = скрам\nAgile = эджайл\nwaterfall = водопад\nETA = срок\nEOD = до конца дня\nEOW = до конца недели\nASAP = как можно скорее\nFYI = к сведению\nTBD = пока не решено\nTBA = объявим позже\nOOO = не в офисе\nPTO = отпуск\nWIP = в работе\nPOC = прототип\nproof of concept = проверка концепции\n\n# ================= ДЕЛОВЫЕ ВЫРАЖЕНИЯ\nlet's circle back = вернёмся к этому позже\ncircle back = вернуться к вопросу\ntouch base = свериться\non the same page = на одной волне\ntake it offline = обсудим отдельно\ntake this offline = обсудим это отдельно\ndeep dive = подробный разбор\nheads-up = предупреждение\nheads up = предупреждаю\nping me = напиши мне\nping = пинг\nloop in = подключить\nkeep me in the loop = держи меня в курсе\nlow-hanging fruit = быстрые победы\nquick win = быстрая победа\nquick wins = быстрые победы\nballpark = примерная оценка\nballpark figure = примерная цифра\nbig picture = общая картина\nmoving forward = в дальнейшем\ngoing forward = в дальнейшем\naction on = взять в работу\ndouble-click on = разобрать подробнее\ndrill down = углубиться\nparking lot = отложенные вопросы\npush back = возразить\npushback = возражения\nbuy-in = поддержка\nno-brainer = очевидное решение\ngame changer = прорыв\nsanity check = быстрая проверка\ngut check = проверка на чутьё\nmakes sense = логично\nfair enough = справедливо\ngood point = хорошее замечание\nI'm with you = согласен\nsounds good = звучит хорошо\nworks for me = меня устраивает\nmy bad = моя ошибка\nno worries = ничего страшного\njust to clarify = уточню\nto be honest = честно говоря\nat the end of the day = в итоге\nlong story short = короче говоря\nfor what it's worth = как бы то ни было\non track = идём по плану\noff track = отстаём от плана\nbehind schedule = отстаём от графика\nahead of schedule = опережаем график\nup and running = работает\nnice to have = желательно, но не обязательно\nmust-have = обязательно\ndeal breaker = критичное условие\nsweet spot = золотая середина\nlearning curve = порог входа\nbest practice = лучшая практика\nbest practices = лучшие практики\n\n# ================= ПРОДУКТ\nproduct = продукт\nfeature = фича\nfeatures = фичи\nfeature flag = фича-флаг\nfeature request = запрос на фичу\nrelease = релиз\nrelease candidate = релиз-кандидат\nrelease notes = описание релиза\nrollout = раскатка\nroll out = раскатить\nrollback = откат\nroll back = откатить\nship = выпустить\nlaunch = запуск\nsoft launch = софт-лонч\nglobal launch = глобальный запуск\nhotfix = хотфикс\npatch = патч\nupdate = обновление\nbug = баг\nbugs = баги\nbug fix = багфикс\nedge case = пограничный случай\nuser story = юзер-стори\nepic = эпик\nrequirements = требования\nspec = спека\nspecs = спеки\nPRD = PRD\nmockup = макет\nmockups = макеты\nprototype = прототип\nwireframe = вайрфрейм\nwireframes = вайрфреймы\nuser flow = пользовательский сценарий\nuse case = кейс\nuser journey = путь пользователя\npain point = боль пользователя\npain points = боли пользователей\nuser research = исследование пользователей\nuser testing = юзер-тестирование\nusability = юзабилити\nfeedback = фидбек\ninsights = инсайты\nhypothesis = гипотеза\nMVP = MVP\nA/B test = A/B-тест\nA/B testing = A/B-тестирование\nexperiment = эксперимент\niteration = итерация\niterate = итерировать\npolish = полишинг\nproduct owner = продакт-оунер\nproduct manager = продакт-менеджер\nproduct lead = руководитель продукта\nPM = продакт\nproducer = продюсер\nexecutive producer = исполнительный продюсер\ntech lead = техлид\nteam lead = тимлид\nlead = лид\nQA = QA\nUX = UX\nUI = UI\nUX/UI = UX/UI\nCJM = CJM\n\n# ================= МЕТРИКИ И АНАЛИТИКА\nmetrics = метрики\nmetric = метрика\nanalytics = аналитика\ndashboard = дашборд\nretention = ретеншн\nD1 retention = ретеншн первого дня\nD7 retention = ретеншн седьмого дня\nD30 retention = ретеншн тридцатого дня\nchurn = отток\nchurn rate = уровень оттока\nconversion = конверсия\nconversion rate = конверсия\nengagement = вовлечённость\nfunnel = воронка\ncohort = когорта\nDAU = DAU\nMAU = MAU\nWAU = WAU\nCCU = CCU\npeak CCU = пиковый онлайн\nsession length = длина сессии\nplaytime = время в игре\nLTV = LTV\nARPU = ARPU\nARPPU = ARPPU\nARPDAU = ARPDAU\nCPI = CPI\nCAC = CAC\nROI = ROI\nROAS = ROAS\nrevenue = выручка\ngross revenue = валовая выручка\nnet revenue = чистая выручка\npayers = платящие игроки\npaying users = платящие пользователи\nwhales = киты\nbenchmark = бенчмарк\nbaseline = базовый уровень\nuplift = прирост\nsignificance = значимость\nsample size = размер выборки\nwishlist = вишлист\nwishlists = вишлисты\nreviews = отзывы\nrating = рейтинг\n\n# ================= ГЕЙМДИЗАЙН И ИГРА\ngame = игра\ngameplay = геймплей\ngame design = геймдизайн\ngame designer = геймдизайнер\nlevel design = левел-дизайн\nlevel designer = левел-дизайнер\nnarrative designer = нарративный дизайнер\ncore loop = кор-луп\ngameplay loop = геймплейный цикл\nmeta = мета\nmetagame = метагейм\nmechanic = механика\nmechanics = механики\ncore mechanic = основная механика\ngame feel = ощущение от игры\nbalance = баланс\nbalancing = балансировка\ndifficulty = сложность\ndifficulty curve = кривая сложности\nprogression = прогрессия\nlevel = уровень\nlevels = уровни\nstage = этап\nchapter = глава\nmission = миссия\nquest = квест\nside quest = побочный квест\nmain quest = основной квест\nobjective = цель\ntutorial = туториал\nboss = босс\nboss fight = бой с боссом\nmini-boss = мини-босс\nenemy = враг\nenemies = враги\nmob = моб\nmobs = мобы\nNPC = NPC\nplayer = игрок\nplayers = игроки\nplayer character = персонаж игрока\nplayable character = играбельный персонаж\nprotagonist = главная героиня\nhero = герой\nheroine = героиня\ncharacter = персонаж\ncompanion = спутник\ncombat = боёвка\ncombat system = боевая система\nmelee = ближний бой\nranged = дальний бой\ncombo = комбо\ndodge = уворот\nparry = парирование\nblock = блок\nattack = атака\nheavy attack = сильная атака\nlight attack = лёгкая атака\nspecial attack = особая атака\nability = способность\nabilities = способности\nskill = навык\nskills = навыки\nskill tree = дерево навыков\ncooldown = кулдаун\ndamage = урон\nDPS = DPS\nhealth = здоровье\nHP = HP\nstamina = выносливость\nmana = мана\nbuff = бафф\ndebuff = дебафф\nhitbox = хитбокс\nhurtbox = хёртбокс\ni-frames = кадры неуязвимости\naggro = агро\nspawn = спавн\nrespawn = респаун\ncheckpoint = чекпоинт\nsave point = точка сохранения\nsave = сохранение\nloot = лут\ndrop = дроп\ndrop rate = шанс выпадения\ninventory = инвентарь\ncrafting = крафт\nupgrade = апгрейд\nequipment = снаряжение\ngear = снаряжение\nweapon = оружие\nweapons = оружие\narmor = броня\nitem = предмет\nitems = предметы\ncollectible = коллекционный предмет\ncollectibles = коллекционные предметы\ncurrency = валюта\nsoft currency = мягкая валюта\nhard currency = твёрдая валюта\neconomy = экономика\nreward = награда\nrewards = награды\nachievement = достижение\nachievements = достижения\nunlock = открыть\nunlockable = открываемый контент\nopen world = открытый мир\nlinear = линейный\nsandbox = песочница\nexploration = исследование\ntraversal = перемещение по миру\nmovement = передвижение\nplatforming = платформинг\npuzzle = головоломка\nstealth = стелс\ncutscene = катсцена\ncinematic = синематик\ncinematics = синематики\ndialogue = диалог\ndialogue tree = дерево диалогов\nvoice over = озвучка\nvoiceover = озвучка\nVO = озвучка\nlore = лор\nnarrative = нарратив\nstory = сюжет\nstoryline = сюжетная линия\nplot = сюжет\nsetting = сеттинг\nworld building = проработка мира\nworldbuilding = проработка мира\nbackstory = предыстория\npacing = темп\ncamera = камера\ncontrols = управление\ninput = ввод\ncontroller = геймпад\ngamepad = геймпад\nkeyboard and mouse = клавиатура и мышь\nHUD = HUD\nUI flow = флоу интерфейса\nmenu = меню\nmain menu = главное меню\npause menu = меню паузы\nsettings = настройки\naccessibility = доступность\nlocalization = локализация\nloc = локализация\nsubtitles = субтитры\nmultiplayer = мультиплеер\nsingle-player = одиночная игра\nco-op = кооператив\nPvP = PvP\nPvE = PvE\nmatchmaking = матчмейкинг\nleaderboard = таблица лидеров\nendgame = эндгейм\nreplayability = реиграбельность\ngame over = конец игры\ndeath = смерть\npermadeath = перманентная смерть\nroguelike = рогалик\nroguelite = роглайт\nsoulslike = соулслайк\nmetroidvania = метроидвания\naction RPG = экшен-RPG\nRPG = RPG\nshooter = шутер\nthird-person = от третьего лица\nfirst-person = от первого лица\nvertical slice = вертикальный срез\nfirst playable = первая играбельная версия\ngreybox = грейбокс\ngraybox = грейбокс\nblockout = блокаут\nwhite box = вайтбокс\nfun factor = фан\nthe fun = фан\n\n# ================= ПРОДАКШН\nproduction = продакшн\npre-production = препродакшн\npost-production = постпродакшн\nconcept phase = этап концепта\nalpha = альфа\nbeta = бета\nclosed beta = закрытая бета\nopen beta = открытая бета\nearly access = ранний доступ\ndemo build = демо-билд\ngold = золото\ngoing gold = выход на золото\ncontent lock = контент-лок\nfeature complete = фича-комплит\nfeature freeze = фича-фриз\ncode freeze = код-фриз\ncrunch = кранч\nbuild = билд\nbuilds = билды\nnightly build = ночной билд\nplaytest = плейтест\nplaytesting = плейтестинг\nplaytester = плейтестер\nfocus test = фокус-тест\nuser test = юзер-тест\ncertification = сертификация\ncert = серт\nsubmission = сабмит\nplatform holder = платформодержатель\npublisher = издатель\npublishing = издательство\ndeveloper = разработчик\nstudio = студия\noutsource = аутсорс\noutsourcing = аутсорс\nco-dev = ко-дев\nvendor = подрядчик\ncontractor = подрядчик\nbudget = бюджет\nburn rate = скорость расходов\nrunway = запас денег\npitch = питч\npitch deck = питч-дек\ngreenlight = зелёный свет\nmilestone payment = оплата за майлстоун\n\n# ================= АРТ, АНИМАЦИЯ, ЗВУК\nart = арт\nartist = художник\nart director = арт-директор\nart style = арт-стиль\nconcept art = концепт-арт\nconcept = концепт\nkey art = ки-арт\nasset = ассет\nassets = ассеты\nmodel = модель\n3D model = 3D-модель\nmodeling = моделирование\nsculpting = скульптинг\ntexture = текстура\ntextures = текстуры\ntexturing = текстурирование\nmaterial = материал\nshader = шейдер\nshaders = шейдеры\nlighting = освещение\nrendering = рендеринг\nrender = рендер\nVFX = VFX\nvisual effects = визуальные эффекты\nparticles = частицы\nenvironment = окружение\nenvironment art = арт окружения\nprops = пропсы\ncharacter art = арт персонажей\nrig = риг\nrigging = риггинг\nskinning = скиннинг\nanimation = анимация\nanimations = анимации\nanimator = аниматор\nmocap = мокап\nmotion capture = захват движений\nkeyframe = ключевой кадр\nblend tree = блендтри\nragdoll = рэгдолл\nLOD = LOD\npolycount = полигонаж\nUV = UV\nsprite = спрайт\npixel art = пиксель-арт\ncolor palette = палитра\nsilhouette = силуэт\nreadability = читаемость\nsound design = саунд-дизайн\nsound designer = саунд-дизайнер\nSFX = звуковые эффекты\nmusic = музыка\nsoundtrack = саундтрек\ncomposer = композитор\naudio = звук\nmix = микс\n\n# ================= РАЗРАБОТКА\nengine = движок\ngame engine = игровой движок\ncode = код\ncodebase = кодовая база\ntech debt = техдолг\ntechnical debt = технический долг\nrefactor = рефакторинг\nrefactoring = рефакторинг\narchitecture = архитектура\nbackend = бэкенд\nfrontend = фронтенд\nserver = сервер\nservers = серверы\nclient = клиент\nAPI = API\nSDK = SDK\ndatabase = база данных\ncloud = облако\ninfrastructure = инфраструктура\npipeline = пайплайн\nCI = CI\nCI/CD = CI/CD\ndeploy = деплой\ndeployment = деплой\nstaging = стейджинг\nproduction server = прод\nprod = прод\nenvironment variable = переменная окружения\nbranch = ветка\nmain branch = основная ветка\nmerge = мерж\nmerge conflict = конфликт при мерже\npull request = пул-реквест\nPR = пул-реквест\nmerge request = мерж-реквест\ncode review = код-ревью\ncommit = коммит\nrepo = репозиторий\nrepository = репозиторий\nversion control = контроль версий\ncrash = краш\ncrashes = краши\ncrash rate = процент крашей\nmemory leak = утечка памяти\nperformance = производительность\noptimization = оптимизация\noptimize = оптимизировать\nframe rate = частота кадров\nframerate = частота кадров\nFPS = FPS\nframe drops = просадки FPS\nstutter = фризы\nlag = лаги\nlatency = задержка\nloading time = время загрузки\nloading screen = экран загрузки\nstreaming = стриминг\nmemory = память\nCPU = CPU\nGPU = GPU\nconsole = консоль\nconsoles = консоли\nPC = ПК\nmobile = мобильные\ncross-platform = кросс-платформа\nporting = портирование\nport = порт\ntools = инструменты\ntooling = инструментарий\neditor = редактор\nplugin = плагин\nscript = скрипт\nscripting = скриптинг\nblueprint = блюпринт\nblueprints = блюпринты\nprefab = префаб\nscene = сцена\nphysics = физика\nAI = ИИ\npathfinding = поиск пути\nnavmesh = навмеш\nnetcode = неткод\nsave system = система сохранений\ntelemetry = телеметрия\nlogs = логи\ndebug = отладка\ndebugging = отладка\nQA pass = QA-проход\nregression = регресс\nregression testing = регрессионное тестирование\nsmoke test = смоук-тест\ntest case = тест-кейс\nrepro = воспроизведение\nrepro steps = шаги воспроизведения\nseverity = критичность\nshowstopper = блокирующий баг\nknown issue = известная проблема\nticket = тикет\ntickets = тикеты\ntask = задача\nsubtask = подзадача\nstory = стори\n\n# ================= ЛАЙВ-ОПС И МОНЕТИЗАЦИЯ\nlive ops = лайв-опс\nliveops = лайв-опс\nlive service = игра-сервис\ngames as a service = игры как сервис\nseason = сезон\nseasons = сезоны\nseason pass = сезонный пропуск\nbattle pass = батл-пасс\nevent = ивент\nevents = ивенты\nlimited-time event = временный ивент\ncontent update = контентное обновление\nDLC = DLC\nexpansion = дополнение\nmonetization = монетизация\nIAP = внутриигровые покупки\nin-app purchase = внутриигровая покупка\nin-game purchase = внутриигровая покупка\nmicrotransactions = микротранзакции\npremium = премиум\nfree-to-play = фритуплей\nF2P = F2P\npay-to-win = пэй-ту-вин\npaywall = пейволл\nloot box = лутбокс\ngacha = гача\ncosmetics = косметика\nskin = скин\nskins = скины\nbundle = бандл\noffer = оффер\nstore = магазин\nstorefront = страница в магазине\nstore page = страница в магазине\npricing = ценообразование\ndiscount = скидка\nsale = распродажа\nads = реклама\nrewarded ads = реклама за награду\n\n# ================= МАРКЕТИНГ И КОМЬЮНИТИ\nmarketing = маркетинг\nuser acquisition = закупка трафика\nUA = закупка трафика\ncreatives = креативы\ntrailer = трейлер\ngameplay trailer = геймплейный трейлер\nteaser = тизер\nannouncement = анонс\nannounce = анонсировать\nreveal = показ\nshowcase = шоукейс\npress kit = пресс-кит\npress release = пресс-релиз\nPR campaign = PR-кампания\ninfluencers = инфлюенсеры\nstreamers = стримеры\ncontent creators = контент-мейкеры\ncommunity = комьюнити\ncommunity manager = комьюнити-менеджер\nfans = фанаты\nfanbase = фанбаза\nsocial media = соцсети\nengagement rate = уровень вовлечённости\nhype = хайп\nbuzz = шумиха\nlaunch date = дата релиза\nrelease date = дата релиза\ngo-to-market = выход на рынок\ntarget audience = целевая аудитория\nTA = ЦА\ncompetitors = конкуренты\nmarket research = исследование рынка\npositioning = позиционирование\nbrand = бренд\nIP = IP\nfranchise = франшиза\nsequel = сиквел\nage rating = возрастной рейтинг\nESRB = ESRB\nPEGI = PEGI\n"
+GLOSSARY_VERSION = 2
+
+TOPICS = {
+    "product": ("Рабочий созвон продуктовой команды",
+                "рабочие созвоны продуктовой команды игровой студии: планирование, релизы, метрики, геймдизайн, "
+                "арт, разработка. Деловой, но живой разговорный стиль; принятый в российском геймдеве и IT "
+                "жаргон (бэклог, фича, билд, релиз)."),
+    "tech": ("Технический разговор",
+             "технические обсуждения разработчиков: движок, код, архитектура, производительность, баги, билды. "
+             "Принятый у русскоязычных разработчиков жаргон (деплой, пул-реквест, прод, мерж)."),
+    "client": ("Встреча с партнёром / издателем",
+               "деловые встречи с партнёрами, издателями, инвесторами: условия, сроки, бюджеты. Вежливый деловой "
+               "стиль, минимум жаргона."),
+    "casual": ("Интервью / видео / неформально",
+               "интервью, видео, неформальная беседа. Живой разговорный стиль, сленг и шутки передавай русскими "
+               "аналогами."),
+}
+
+
+def _parse_glossary(text):
+    terms, topic = {}, ""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.lower().startswith("тема:"):
+            topic = line.split(":", 1)[1].strip()
+            continue
+        if "=" in line:
+            en, ru = line.split("=", 1)
+            en, ru = en.strip(), ru.strip()
+            if en:
+                terms[en] = ru or en
+    return terms, topic
+
+
+def load_glossary():
+    """Читает glossary.txt. Создаёт его при первом запуске; в старый файл дописывает новые термины,
+    не трогая правки пользователя. Возвращает (словарь, тема)."""
+    try:
+        if not os.path.exists(GLOSSARY_PATH):
+            with open(GLOSSARY_PATH, "w", encoding="utf-8") as f:
+                f.write(DEFAULT_GLOSSARY)
+        else:
+            with open(GLOSSARY_PATH, "r", encoding="utf-8-sig") as f:
+                text = f.read()
+            if f"версия словаря: {GLOSSARY_VERSION}" not in text:
+                have = {k.lower() for k in _parse_glossary(text)[0]}
+                base = _parse_glossary(DEFAULT_GLOSSARY)[0]
+                add = [f"{k} = {v}" for k, v in base.items() if k.lower() not in have]
+                with open(GLOSSARY_PATH, "a", encoding="utf-8") as f:
+                    f.write(f"\n\n# ================= ДОБАВЛЕНО ОБНОВЛЕНИЕМ\n# версия словаря: {GLOSSARY_VERSION}\n")
+                    f.write("\n".join(add) + "\n")
+                log(f"Словарь обновлён: добавлено {len(add)} терминов")
+    except Exception:
+        log_exc("Не удалось подготовить glossary.txt")
+    try:
+        with open(GLOSSARY_PATH, "r", encoding="utf-8-sig") as f:
+            return _parse_glossary(f.read())
+    except Exception:
+        log_exc("Не удалось прочитать glossary.txt")
+        return _parse_glossary(DEFAULT_GLOSSARY)
+
+
+class Glossary:
+    """Словарь с автоматической перезагрузкой. В запрос попадают только прозвучавшие термины."""
+
+    def __init__(self, cfg):
+        import re
+        self.re = re
+        self.cfg = cfg
+        self.mtime = -1
+        self.terms, self.topic, self.rx, self.lower = {}, "", None, {}
+        self.check()
+
+    def check(self):
+        try:
+            m = os.path.getmtime(GLOSSARY_PATH) if os.path.exists(GLOSSARY_PATH) else None
+        except Exception:
+            m = None
+        if m is None or m != self.mtime:
+            terms, self.topic = load_glossary()
+            self.terms = dict(self.cfg.get("glossary") or {})
+            self.terms.update(terms)
+            self.lower = {k.lower(): k for k in self.terms}
+            keys = sorted(self.lower, key=len, reverse=True)
+            pat = "|".join(self.re.escape(k) for k in keys)
+            self.rx = self.re.compile(r"(?<![\w-])(" + pat + r")(?![\w-])", self.re.I) if keys else None
+            try:
+                self.mtime = os.path.getmtime(GLOSSARY_PATH)
+            except Exception:
+                self.mtime = 0
+            log(f"Словарь: {len(self.terms)} терминов")
+        return self
+
+    def names(self):
+        return [k for k, v in self.terms.items() if k == v]
+
+    def found(self, text):
+        if not self.rx or not text:
+            return {}
+        out = {}
+        for m in self.rx.finditer(text):
+            k = self.lower.get(m.group(1).lower())
+            if k:
+                out[k] = self.terms[k]
+        return out
+
+    def stt_prompt(self):
+        """Подсказка распознаванию: имена и названия в первую очередь."""
+        words = self.names()[:60]
+        return ("Work call at Neki about the game Spine. Names and terms: " + ", ".join(words) + ".") if words else ""
+
+    def prompt_block(self, text=""):
+        key = self.cfg.get("topic", "product")
+        out = "\nТема разговора: " + TOPICS.get(key, TOPICS["product"])[1]
+        if self.topic:
+            out += " " + self.topic
+        found = self.found(text)
+        names = [k for k, v in found.items() if k == v]
+        if names:
+            out += "\nИмена и названия (не переводить, писать как в оригинале): " + ", ".join(names)
+        hits = {k: v for k, v in found.items() if k != v}
+        if hits:
+            out += ("\nСловарь для этой фразы (переводи так, если слово употреблено в рабочем смысле; "
+                    "в другом значении — по смыслу):\n" + "\n".join(f"{k} = {v}" for k, v in hits.items()))
+        return out
+
+
+class Usage:
+    """Сколько звука и текста ушло в сервисы за этот запуск — для счётчика стоимости."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.rt_sec = self.stt_sec = 0.0
+        self.tok_in = self.tok_out = 0
+
+    def add(self, rt=0.0, stt=0.0, tin=0, tout=0):
+        with self.lock:
+            self.rt_sec += rt
+            self.stt_sec += stt
+            self.tok_in += tin
+            self.tok_out += tout
+
+    def summary(self, prices):
+        with self.lock:
+            cost = (self.rt_sec / 60 * prices.get("realtime_min", 0) +
+                    self.stt_sec / 60 * prices.get("transcribe_min", 0) +
+                    self.tok_in / 1e6 * prices.get("text_in_1m", 0) +
+                    self.tok_out / 1e6 * prices.get("text_out_1m", 0))
+            minutes = max(self.rt_sec, self.stt_sec) / 60
+        return minutes, cost
+
+
+USAGE = Usage()
 
 
 def key_problem(cfg):
@@ -415,8 +606,11 @@ class AudioRouter:
         self.seg, self.rate = None, None
         self.rt = None  # RealtimeSession, когда включён синхронный режим
         self.by_phrase = False
+        self.paused = False  # пауза: звук никуда не отправляется и не тратит деньги
 
     def audio(self, x, rate):
+        if self.paused:
+            return
         if rate != self.rate:
             a = self.cfg["audio"]
             self.rate = rate
@@ -440,7 +634,7 @@ class AudioRouter:
         self.tracker.mark_start(t_start)
         spk = self.tracker.classify(audio, t_start) if self.cfg["ui"]["speakers"] else None
         if self.by_phrase:
-            self.seg_q.put((audio, spk))
+            self.seg_q.put((audio, spk, t_start, time.time()))
 
 
 # ================================================================ захват системного звука
@@ -655,6 +849,7 @@ class RealtimeSession(threading.Thread):
             try:
                 ws.send(json.dumps({"type": "session.input_audio_buffer.append",
                                     "audio": base64.b64encode(to_pcm16(pcm)).decode("ascii")}))
+                USAGE.add(rt=len(pcm) / RT_SR)
             except Exception:
                 return
 
@@ -735,18 +930,26 @@ HALLUCINATIONS = {"", "you", "thank you.", "thanks for watching!", "thank you fo
 
 TRANSLATE_PROMPT = (
     "Ты профессиональный синхронный переводчик с английского на русский. Переводишь живую "
-    "разговорную речь (созвоны, видео) для субтитров. Правила: передавай смысл и интонацию, "
-    "а не слова; пиши так, как это естественно сказал бы русскоязычный человек в разговоре; "
-    "идиомы и сленг переводи по смыслу; сохраняй имена, числа, названия продуктов; фраза может "
-    "быть оборвана или распознана с ошибками — опирайся на контекст и восстанавливай очевидный "
-    "смысл; не добавляй пояснений и кавычек. Выводи только перевод последней фразы."
+    "разговорную речь для субтитров.\n"
+    "Правила:\n"
+    "1. Передавай смысл и интонацию, а не слова. Пиши так, как это естественно сказал бы "
+    "русскоязычный человек в такой же ситуации.\n"
+    "2. Идиомы, сленг, шутки и ругательства — русскими аналогами того же тона, не дословно и не "
+    "транслитом. Примеры: \"I'll take it\" → \"Засчитано\" / \"Принимается\"; \"I'll pass\" → "
+    "\"Пропущу\"; \"bollocks\" → \"фигня\" / \"чёрт\"; \"no way\" → \"да ладно\" / \"не может быть\"; "
+    "\"makes sense\" → \"логично\" / \"понятно\"; \"let's circle back\" → \"вернёмся к этому позже\".\n"
+    "3. Междометия (um, uh, like, you know) и повторы опускай, если они не несут смысла.\n"
+    "4. Имена, названия, числа и даты сохраняй точно.\n"
+    "5. Фраза может быть началом или продолжением предыдущей и распознана с ошибками — опирайся "
+    "на контекст, восстанавливай очевидный смысл, переводи так, чтобы склеивалось с предыдущим.\n"
+    "6. Выводи только перевод последней фразы, без пояснений и кавычек."
 )
 
 
 class LocalEngine:
     name = ENGINE_NAMES["local"]
 
-    def __init__(self, cfg, status):
+    def __init__(self, cfg, status, glossary=None):
         status("загружаю Whisper… (первый раз скачивается модель)")
         try:
             from faster_whisper import WhisperModel
@@ -769,7 +972,7 @@ class LocalEngine:
                        if p.from_code == "en" and p.to_code == "ru")
             argostranslate.package.install_from_path(pkg.download())
         self.tr = self._find()
-        self.glossary = cfg.get("glossary", {})
+        self.gl = glossary or Glossary(cfg)
         self.prev = ""
 
     def _find(self):
@@ -789,7 +992,7 @@ class LocalEngine:
 
     def translate(self, text, context):
         out = self.tr.translate(text)
-        for en, ru in self.glossary.items():
+        for en, ru in self.gl.check().terms.items():
             out = out.replace(en, ru)
         return out
 
@@ -797,7 +1000,7 @@ class LocalEngine:
 class YandexEngine:
     name = ENGINE_NAMES["yandex"]
 
-    def __init__(self, cfg, status):
+    def __init__(self, cfg, status, glossary=None):
         import requests
         y = cfg["yandex"]
         if not y["api_key"] or not y["folder_id"]:
@@ -805,7 +1008,7 @@ class YandexEngine:
         self.rq = requests.Session()
         self.rq.headers["Authorization"] = f"Api-Key {y['api_key']}"
         self.folder = y["folder_id"]
-        self.glossary = cfg.get("glossary", {})
+        self.gl = glossary or Glossary(cfg)
 
     def stt(self, audio):
         r = self.rq.post("https://stt.api.cloud.yandex.net/speech/v1/stt:recognize",
@@ -818,9 +1021,10 @@ class YandexEngine:
     def translate(self, text, context):
         body = {"folderId": self.folder, "texts": [text],
                 "sourceLanguageCode": "en", "targetLanguageCode": "ru"}
-        if self.glossary:
+        terms = self.gl.check().terms
+        if terms:
             body["glossaryConfig"] = {"glossaryData": {"glossaryPairs": [
-                {"sourceText": k, "translatedText": v} for k, v in self.glossary.items()]}}
+                {"sourceText": k, "translatedText": v} for k, v in terms.items()]}}
         r = self.rq.post("https://translate.api.cloud.yandex.net/translate/v2/translate",
                          json=body, timeout=20)
         r.raise_for_status()
@@ -830,9 +1034,9 @@ class YandexEngine:
 class OpenAIEngine:
     name = ENGINE_NAMES["openai"]
     STT_PREF = ["gpt-transcribe", "gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"]
-    TR_PREF = ["gpt-5.4-mini", "gpt-6-luna", "gpt-5-mini", "gpt-4.1-mini", "gpt-4o-mini"]
+    TR_PREF = ["gpt-5.5", "gpt-5.4", "gpt-6-luna", "gpt-5.4-mini", "gpt-5-mini", "gpt-4.1-mini", "gpt-4o-mini"]
 
-    def __init__(self, cfg, status):
+    def __init__(self, cfg, status, glossary=None):
         import requests
         kp = key_problem(cfg)
         if kp:
@@ -841,7 +1045,7 @@ class OpenAIEngine:
         self.rq = requests.Session()
         self.rq.headers["Authorization"] = f"Bearer {o['api_key']}"
         self.base = o["base_url"].rstrip("/")
-        self.glossary = cfg.get("glossary", {})
+        self.glossary = glossary or Glossary(cfg)
         status("проверяю ключ OpenAI…")
         r = self.rq.get(f"{self.base}/models", timeout=15)
         available = set()
@@ -855,6 +1059,7 @@ class OpenAIEngine:
         self.tr_candidates = self._candidates(o["translate_model"], self.TR_PREF, available)
         self.stt_model, self.tr_model = self.stt_candidates[0], self.tr_candidates[0]
         self.reasoning_ok = True
+        self.prompt_ok = True
         log(f"OpenAI по фразам: распознавание {self.stt_model}, перевод {self.tr_model}")
 
     @staticmethod
@@ -867,22 +1072,27 @@ class OpenAIEngine:
     def stt(self, audio):
         wav = to_wav_bytes(audio)
         while True:
+            data = {"model": self.stt_model, "language": "en"}
+            hint = self.glossary.check().stt_prompt()
+            if hint and self.prompt_ok:
+                data["prompt"] = hint
             r = self.rq.post(f"{self.base}/audio/transcriptions",
-                             files={"file": ("a.wav", wav, "audio/wav")},
-                             data={"model": self.stt_model, "language": "en"}, timeout=30)
+                             files={"file": ("a.wav", wav, "audio/wav")}, data=data, timeout=30)
+            if r.status_code == 400 and "prompt" in r.text.lower() and self.prompt_ok:
+                self.prompt_ok = False  # модель не принимает подсказку — шлём без неё
+                continue
             if r.status_code in (400, 403, 404) and is_model_error(r.text) and len(self.stt_candidates) > 1:
                 log(f"Модель распознавания {self.stt_model} недоступна: {r.text[:200]}")
                 self.stt_candidates = self.stt_candidates[1:]
                 self.stt_model = self.stt_candidates[0]
                 continue
             r.raise_for_status()
+            USAGE.add(stt=len(audio) / SR)
             return r.json().get("text", "").strip()
 
     def translate(self, text, context):
-        sys_msg = TRANSLATE_PROMPT
-        if self.glossary:
-            sys_msg += "\nГлоссарий (использовать строго):\n" + "\n".join(
-                f"{k} = {v}" for k, v in self.glossary.items())
+        ctx_en = " ".join(e for e, _ in context[-2:])
+        sys_msg = TRANSLATE_PROMPT + self.glossary.check().prompt_block(text + " " + ctx_en)
         ctx = "\n".join(f"EN: {e}\nRU: {r}" for e, r in context)
         user = (f"Предыдущие реплики (для контекста, не переводить):\n{ctx}\n\n" if ctx else "") + \
                f"Переведи последнюю фразу:\n{text}"
@@ -905,7 +1115,10 @@ class OpenAIEngine:
                     self.tr_model, self.reasoning_ok = self.tr_candidates[0], True
                     continue
             r.raise_for_status()
-            return r.json()["choices"][0]["message"]["content"].strip()
+            j = r.json()
+            u = j.get("usage") or {}
+            USAGE.add(tin=int(u.get("prompt_tokens", 0) or 0), tout=int(u.get("completion_tokens", 0) or 0))
+            return j["choices"][0]["message"]["content"].strip()
         r.raise_for_status()
         raise RuntimeError("не нашлось доступной модели перевода")
 
@@ -920,6 +1133,7 @@ class Controller(threading.Thread):
     def __init__(self, cfg, seg_q, ui_q, router):
         super().__init__(daemon=True)
         self.cfg, self.seg_q, self.ui_q, self.router = cfg, seg_q, ui_q, router
+        self.glossary = Glossary(cfg)
         self.want = cfg["engine"]
         self.active = None
         self.engine = None
@@ -947,6 +1161,7 @@ class Controller(threading.Thread):
         self.engine = None
         self.router.by_phrase = False
         self.active = None
+        self.ui_q.put(("polish", False))
 
     def _activate(self, key):
         self._stop_current()
@@ -963,9 +1178,12 @@ class Controller(threading.Thread):
             self.router.rt = self.rt
             self.rt.start()
             self.active = key
+            # Уточнение: каждая законченная фраза заново распознаётся и переводится сильной моделью,
+            # аккуратный перевод заменяет черновик синхронного режима.
+            self._start_polish()
             return
         try:
-            self.engine = PHRASE_ENGINES[key](self.cfg, self.status)
+            self.engine = PHRASE_ENGINES[key](self.cfg, self.status, self.glossary)
             self.router.by_phrase = True
             self.active = key
             self.history = []
@@ -982,7 +1200,24 @@ class Controller(threading.Thread):
                 else:
                     self.retry_at = time.time() + 10
 
+    def _start_polish(self):
+        """Уточнение для синхронного режима; если не вышло (нет сети) — повторим через 30 с."""
+        try:
+            self.engine = OpenAIEngine(self.cfg, lambda *a, **k: None, self.glossary)
+            self.history = []
+            self.router.by_phrase = True
+            self.ui_q.put(("polish", True))
+        except Exception:
+            log_exc("Уточнение перевода не запустилось — пока работаем только синхронно")
+            self.polish_retry_at = time.time() + 30
+
     def run(self):
+        from collections import deque
+        from concurrent.futures import ThreadPoolExecutor
+        self.pool = ThreadPoolExecutor(max_workers=3)  # фразы распознаются параллельно
+        self.pending = deque()
+        self.cv = threading.Condition()
+        threading.Thread(target=self._translate_loop, daemon=True).start()
         while True:
             with self.lock:
                 key = self.want
@@ -992,32 +1227,56 @@ class Controller(threading.Thread):
                 self._activate(key)
             elif key is None and self.active:
                 self._stop_current()
+            elif self.active == "realtime" and self.engine is None and \
+                    time.time() >= getattr(self, "polish_retry_at", 0) and not key_problem(self.cfg):
+                self._start_polish()
             try:
-                audio, spk = self.seg_q.get(timeout=0.3)
+                audio, spk, t_start, t_end = self.seg_q.get(timeout=0.3)
             except queue.Empty:
                 continue
             eng = self.engine
             if not eng:
                 continue
-            while not self.seg_q.empty() and len(audio) < SR * 20:  # догоняем, если отстали
-                a2, _ = self.seg_q.get()
-                audio = np.concatenate([audio, a2])
+            fut = self.pool.submit(eng.stt, audio)
+            with self.cv:
+                self.pending.append((fut, eng, spk, t_start, t_end))
+                self.cv.notify()
+
+    def _translate_loop(self):
+        """Переводит распознанные фразы строго по порядку — так каждая видит контекст предыдущих."""
+        while True:
+            with self.cv:
+                while not self.pending:
+                    self.cv.wait()
+                fut, eng, spk, t_start, t_end = self.pending[0]
             try:
-                t0 = time.time()
-                en = eng.stt(audio)
-                log(f"EN: {en!r}")
-                if en.lower().strip() in HALLUCINATIONS:
-                    continue
+                en = fut.result()
+            except Exception as e:
+                en = None
+                self._fail(e)
+            with self.cv:
+                self.pending.popleft()
+            if en is None or eng is not self.engine:
+                continue
+            log(f"EN: {en!r}")
+            if en.lower().strip() in HALLUCINATIONS:
+                continue
+            try:
                 ru = eng.translate(en, self.history[-6:])
                 self.history = (self.history + [(en, ru)])[-20:]
-                self.ui_q.put(("line", spk, ru, en, time.time() - t0))
+                self.ui_q.put(("line", spk, ru, en, time.time() - t_end, t_start, t_end))
             except Exception as e:
-                log_exc("Ошибка распознавания/перевода")
-                self.status(friendly_error(e), True)
-                if http_code(e) == 401:
-                    with self.lock:
-                        self.want = None
-                    self.ui_q.put(("need_key",))
+                self._fail(e)
+
+    def _fail(self, e):
+        log_exc("Ошибка распознавания/перевода")
+        if self.active == "realtime":
+            return  # уточнение не удалось — остаётся черновик синхронного перевода
+        self.status(friendly_error(e), True)
+        if http_code(e) == 401:
+            with self.lock:
+                self.want = None
+            self.ui_q.put(("need_key",))
 
 
 # ================================================================ строки субтитров
@@ -1036,6 +1295,8 @@ class Captions:
         self.next_spk = None  # сменился говорящий — переключимся на конце предложения
         self.next_spk_t = 0.0
         self.start_spk = None  # с какого собеседника начать следующую строку
+        self.polish = False  # True: строки синхронного режима — черновики, их заменит уточнённый перевод
+        self.drafts = []
 
     def _spk(self, t):
         if not self.cfg["ui"]["speakers"]:
@@ -1126,13 +1387,19 @@ class Captions:
 
     SETTLE = 4.0  # столько секунд после конца строки подпись ещё может уточниться
 
+    DRAFT_TTL = 12.0  # черновик без уточнения через столько секунд становится обычной строкой
+
     def finish(self):
         self.next_spk = None
         if self.cur and self.cur["ru"].strip():
             self.cur["ru"] = self.cur["ru"].strip()
             self.cur["en"] = self.cur["en"].strip()
-            self.cur["t_fin"] = time.time()
-            self.lines.append(self.cur)
+            self.cur["t_fin"] = self.cur["ts"] = time.time()
+            if self.polish:
+                self.cur["draft"] = True
+                self.drafts.append(self.cur)
+            else:
+                self.lines.append(self.cur)
         self.cur = None
         self._trim()
 
@@ -1149,6 +1416,17 @@ class Captions:
     def settle(self, now, force=False):
         """Уточняет подписи недавних строк и записывает устоявшиеся строки в стенограмму."""
         changed = False
+        for d in list(self.drafts):  # черновик так и не уточнился — оставляем как есть
+            if force or now - d.get("t_fin", now) > self.DRAFT_TTL:
+                self.drafts.remove(d)
+                d["draft"] = False
+                self.lines.append(d)
+                changed = True
+            elif not d.get("fixed") and self.cfg["ui"]["speakers"]:
+                s0 = self._spk_line(d["t0"])
+                if s0 is not None and s0 != d["spk"]:
+                    d["spk"] = s0
+                    changed = True
         for ln in self.lines:
             if ln.get("written"):
                 continue
@@ -1161,9 +1439,17 @@ class Captions:
                     changed = True
         return changed
 
-    def add_line(self, spk, ru, en):
-        self.finish()
-        line = {"spk": spk, "ru": ru.strip(), "en": en.strip(), "fixed": True, "t_fin": 0}
+    def add_line(self, spk, ru, en, t_start=None, t_end=None):
+        if self.polish and t_end is not None:
+            # уточнённый перевод фразы заменяет черновики, которые относятся к ней по времени
+            limit = t_end + self.lag + 0.6
+            self.drafts = [d for d in self.drafts if d["t0"] > limit]
+            if self.cur and self.cur["t0"] <= limit:
+                self.cur, self.next_spk = None, None
+        else:
+            self.finish()
+        line = {"spk": spk, "ru": ru.strip(), "en": en.strip(), "fixed": True, "t_fin": 0,
+                "ts": t_start or time.time()}
         self.lines.append(line)
         self._write(line)
         self._trim()
@@ -1171,11 +1457,14 @@ class Captions:
     def clear(self):
         self.finish()
         self.settle(0, force=True)
-        self.lines, self.cur, self.pending_en = [], None, ""
+        self.lines, self.cur, self.pending_en, self.drafts = [], None, "", []
         self.next_spk = self.start_spk = None
 
     def visible(self, n):
-        out = self.lines[-n:] + ([self.cur] if self.cur and self.cur["ru"].strip() else [])
+        if self.polish and not self.cfg["ui"].get("show_draft", True):
+            return self.lines[-n:]  # «только чистовик»
+        cur = [dict(self.cur, draft=self.polish, ts=self.cur["t0"])] if self.cur and self.cur["ru"].strip() else []
+        out = self.lines[-n:] + self.drafts[-n:] + cur
         return out[-n:]
 
 
@@ -1207,188 +1496,488 @@ class Transcript:
 
 
 # ================================================================ окно субтитров
-BG = "#121417"
-SPK_COLORS = {1: "#5fb3ff", 2: "#ffb547", 3: "#7ddc8a", 4: "#ff7fb0"}
+THEMES = {
+    "dark": {"bg": "#111315", "text": "#ffffff", "old": "#9aa1a8", "draft": "#c3c9cf", "draft_old": "#848b92",
+             "en": "#727a82", "meta": "#737b83", "dim": "#4c535a", "err": "#ff6b5e", "time": "#5c646b",
+             "spk": {1: "#5fb3ff", 2: "#ffb547", 3: "#7ddc8a", 4: "#ff7fb0"}},
+    "light": {"bg": "#f6f6f4", "text": "#111315", "old": "#5b6269", "draft": "#3f464c", "draft_old": "#8a9097",
+              "en": "#80868c", "meta": "#6b7177", "dim": "#a9aeb3", "err": "#c0392b", "time": "#9aa0a6",
+              "spk": {1: "#1f6fd1", 2: "#b86400", 3: "#2e8b3e", 4: "#c2306f"}},
+}
+LAYOUT_NAMES = {"cinema": "Кино — субтитры снизу по центру", "feed": "Лента — панель у края экрана",
+                "line": "Строка — тонкая полоса"}
+DOCKS = {"cinema": [("bottom", "Снизу"), ("top", "Сверху"), ("free", "Свободно (перетаскивать мышью)")],
+         "feed": [("right", "Справа"), ("left", "Слева"), ("free", "Свободно (перетаскивать мышью)")],
+         "line": [("top", "Сверху"), ("bottom", "Снизу")]}
+HOTKEYS = [("toggle", 0x48, "Ctrl+Alt+H", "скрыть / показать субтитры"),
+           ("pause", 0x50, "Ctrl+Alt+P", "пауза перевода (деньги не тратятся)"),
+           ("clear", 0x58, "Ctrl+Alt+X", "очистить субтитры"),
+           ("settings", 0x53, "Ctrl+Alt+S", "настройки")]
+SAMPLE = [{"spk": 1, "ru": "Давайте вернёмся к роадмапу на следующий квартал.", "en": "Let's circle back to the roadmap for next quarter.", "ts": 0},
+          {"spk": 2, "ru": "Согласна, но сначала закроем бэклог по Redline к вертикальному срезу.", "en": "Agreed, but let's close the Redline backlog for the vertical slice first.", "ts": 0},
+          {"spk": 1, "ru": "Хорошо, тогда синк в пятницу", "en": "Okay, then a sync on Friday", "ts": 0, "draft": True}]
+
+
+def work_area(root):
+    """Область экрана без панели задач."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            r = wintypes.RECT()
+            ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0)  # SPI_GETWORKAREA
+            if r.right > r.left and r.bottom > r.top:
+                return r.left, r.top, r.right - r.left, r.bottom - r.top
+        except Exception:
+            pass
+    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
+
+
+class Hotkeys(threading.Thread):
+    """Горячие клавиши, которые работают поверх любой программы (только Windows)."""
+
+    def __init__(self, ui_q):
+        super().__init__(daemon=True)
+        self.ui_q = ui_q
+
+    def run(self):
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            ok = []
+            for i, (name, vk, label, _) in enumerate(HOTKEYS, start=1):
+                if user32.RegisterHotKey(None, i, 0x0002 | 0x0001 | 0x4000, vk):  # Ctrl+Alt, без повтора
+                    ok.append(label)
+                else:
+                    log(f"Горячая клавиша {label} занята другой программой")
+            log("Горячие клавиши: " + ", ".join(ok))
+            msg = wintypes.MSG()
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == 0x0312 and 1 <= msg.wParam <= len(HOTKEYS):  # WM_HOTKEY
+                    self.ui_q.put(("hotkey", HOTKEYS[msg.wParam - 1][0]))
+        except Exception:
+            log_exc("Горячие клавиши не включились")
 
 
 class Overlay:
-    def __init__(self, cfg, ctl, ui_q, tracker):
+    def __init__(self, cfg, ctl, ui_q, tracker, router):
         import tkinter as tk
         import tkinter.font as tkfont
         self.tk, self.tkfont = tk, tkfont
-        self.cfg, self.ctl, self.ui_q, self.tracker = cfg, ctl, ui_q, tracker
+        self.cfg, self.ctl, self.ui_q, self.tracker, self.router = cfg, ctl, ui_q, tracker, router
         self.captions = Captions(cfg, tracker, Transcript(cfg))
+        self.names = {}  # номер собеседника -> имя, которое вписала пользовательница
         self.dev, self.last_level_t = "", 0.0
         self.status_text, self.status_important = "", False
-        self.latency = None
-        self._key_win = None
+        self.hidden = False
+        self.preview = False
+        self._key_win = self._settings = None
+        self._drag = None
+        self.feed_follow = True
 
+        if sys.platform == "win32":
+            try:  # чёткий текст на экранах с масштабированием
+                import ctypes
+                ctypes.windll.shcore.SetProcessDpiAwareness(1)
+            except Exception:
+                pass
         r = self.root = tk.Tk()
         r.title("Субтитры EN→RU")
         r.report_callback_exception = lambda *a: log("Ошибка в окне:\n" + "".join(
             __import__("traceback").format_exception(*a)))
         r.overrideredirect(True)
         r.attributes("-topmost", True)
-        r.attributes("-alpha", max(0.5, min(1.0, cfg["ui"]["opacity"])))
-        r.configure(bg=BG)
         self.family = self._pick_family()
-
-        self.bar = tk.Frame(r, bg=BG)
-        self.bar.pack(fill="x", side="bottom")
-        self.st = tk.Label(self.bar, bg=BG, fg="#7a828a", anchor="w", font=(self.family, 9))
-        self.st.pack(side="left", padx=(22, 6), pady=(0, 6), fill="x", expand=True)
-        self.grip = tk.Label(self.bar, text="◢", bg=BG, fg="#5b636b", font=(self.family, 12))
-        for cur in ("size_nw_se", "bottom_right_corner", "sizing"):  # первый есть только в Windows
-            try:
-                self.grip.configure(cursor=cur)
-                break
-            except tk.TclError:
-                pass
-        self.grip.pack(side="right", padx=(4, 6), pady=(0, 2))
-        self.au = tk.Label(self.bar, bg=BG, fg="#7a828a", anchor="e", font=(self.family, 9),
-                           text="звук: подключаюсь…")
-        self.au.pack(side="right", pady=(0, 6))
-        self.text = tk.Text(r, bg=BG, fg="#ffffff", bd=0, highlightthickness=0, wrap="word",
-                            padx=22, pady=10, cursor="arrow", takefocus=0)
-        self.text.pack(fill="both", expand=True, side="top")
-
-        self._place()
-        self.apply_fonts()
-
-        for wdg in (r, self.text, self.st, self.au, self.bar):
-            wdg.bind("<ButtonPress-1>", self.start_drag)
-            wdg.bind("<B1-Motion>", self.drag)
-            wdg.bind("<ButtonRelease-1>", self.end_drag)
-            wdg.bind("<Button-3>", self.menu)
-            wdg.bind("<Control-MouseWheel>", self.wheel)
-            wdg.bind("<Double-Button-1>", lambda e: "break")
-            wdg.bind("<Triple-Button-1>", lambda e: "break")
-        self.grip.bind("<ButtonPress-1>", self.start_resize)
-        self.grip.bind("<B1-Motion>", self.resize)
-        self.grip.bind("<ButtonRelease-1>", self.end_drag)
-        self.grip.bind("<Button-3>", self.menu)
-        r.bind("<Control-plus>", lambda e: self.font(+2))
-        r.bind("<Control-equal>", lambda e: self.font(+2))
-        r.bind("<Control-minus>", lambda e: self.font(-2))
-        self.text.bind("<Configure>", lambda e: self.root.after_idle(self.render))
+        self.build()
 
         r.after(100, self.poll)
         r.after(1000, self.watchdog)
+        r.after(2000, self.update_cost)
+        r.bind("<Configure>", self._on_configure)
         if cfg["engine"] in ("realtime", "openai") and key_problem(cfg):
             r.after(800, self.ask_key)
         if CFG_PROBLEM:
             self.set_status(CFG_PROBLEM, True)
-        else:
-            self._show_status()
 
-    # ---------- оформление
+    # ------------------------------------------------------------ оформление
+    @property
+    def th(self):
+        return THEMES.get(self.cfg["ui"]["theme"], THEMES["dark"])
+
     def _pick_family(self):
         fams = set(self.tkfont.families())
-        for f in ("Segoe UI", "Inter", "Arial", "DejaVu Sans"):
+        for f in ("Segoe UI Variable Text", "Segoe UI", "Inter", "Arial", "DejaVu Sans"):
             if f in fams:
                 return f
         return "TkDefaultFont"
 
-    def _place(self):
-        u = self.cfg["ui"]
-        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        w = int(max(420, min(u["width"], sw)))
-        h = int(max(90, min(u["height"], sh)))
-        x = u["x"] if isinstance(u["x"], int) else (sw - w) // 2
-        y = u["y"] if isinstance(u["y"], int) else sh - h - 90
-        x = max(-w + 80, min(x, sw - 80))  # не даём окну целиком уехать за экран
-        y = max(0, min(y, sh - 60))
-        self.root.geometry(f"{w}x{h}+{x}+{y}")
+    def spk_name(self, spk):
+        return self.names.get(spk) or f"Собеседник {spk}"
 
-    def apply_fonts(self):
-        fs = self.cfg["ui"]["font_size"]
+    def build(self):
+        """(Пере)строит окно под выбранный вид."""
+        tk, u, th = self.tk, self.cfg["ui"], self.th
+        for w in self.root.winfo_children():
+            if not isinstance(w, tk.Toplevel):
+                w.destroy()
+        r = self.root
+        r.configure(bg=th["bg"])
+        r.attributes("-alpha", max(0.4, min(1.0, float(u["opacity"]))))
+        layout = u["layout"]
+        fs = int(u["font_size"])
         f = self.family
-        t = self.text
-        t.configure(font=(f, fs), spacing1=int(fs * 0.3), spacing3=int(fs * 0.05))
-        t.tag_configure("cur", foreground="#ffffff", font=(f, fs))
-        t.tag_configure("old", foreground="#8f979f", font=(f, int(fs * 0.86)))
-        t.tag_configure("en", foreground="#6f777f", font=(f, max(10, int(fs * 0.5))), spacing1=2)
-        for i, col in SPK_COLORS.items():
-            t.tag_configure(f"spk{i}", foreground=col, font=(f, max(10, int(fs * 0.6)), "bold"))
-            t.tag_configure(f"spk{i}o", foreground=col, font=(f, max(10, int(fs * 0.52)), "bold"))
-        t.tag_configure("hint", foreground="#6f777f", font=(f, int(fs * 0.8)))
-        self.render()
+        self.meta_font = (f, max(8, int(fs * 0.36)))
 
-    def _fill(self, lines):
+        if layout == "line":
+            row = tk.Frame(r, bg=th["bg"])
+            row.pack(fill="both", expand=True, padx=14)
+            self.line_name = tk.Label(row, bg=th["bg"], font=(f, max(9, int(fs * 0.55)), "bold"))
+            self.line_name.pack(side="left", padx=(0, 10))
+            self.line_text = tk.Label(row, bg=th["bg"], fg=th["text"], font=(f, fs), anchor="w")
+            self.line_text.pack(side="left", fill="x", expand=True)
+            self.st = tk.Label(row, bg=th["bg"], fg=th["meta"], font=self.meta_font, anchor="e")
+            self.st.pack(side="right", padx=(10, 0))
+            self.au = tk.Label(row, bg=th["bg"], fg=th["meta"], font=self.meta_font)
+            self.au.pack(side="right", padx=(10, 0))
+            self.text = None
+            self.grip = None
+            widgets = (r, row, self.line_name, self.line_text, self.st, self.au)
+        else:
+            bar = tk.Frame(r, bg=th["bg"])
+            bar.pack(fill="x", side="bottom")
+            self.st = tk.Label(bar, bg=th["bg"], fg=th["meta"], anchor="w", font=self.meta_font)
+            self.st.pack(side="left", padx=(18, 6), pady=(0, 5), fill="x", expand=True)
+            self.grip = None
+            if self.dock() == "free":
+                self.grip = tk.Label(bar, text="◢", bg=th["bg"], fg=th["dim"], font=(f, 11))
+                for cur in ("size_nw_se", "bottom_right_corner", "sizing"):
+                    try:
+                        self.grip.configure(cursor=cur)
+                        break
+                    except tk.TclError:
+                        pass
+                self.grip.pack(side="right", padx=(4, 4))
+                self.grip.bind("<ButtonPress-1>", self.start_resize)
+                self.grip.bind("<B1-Motion>", self.resize)
+                self.grip.bind("<ButtonRelease-1>", self.end_drag)
+                self.grip.bind("<Button-3>", self.menu)
+            self.au = tk.Label(bar, bg=th["bg"], fg=th["meta"], anchor="e", font=self.meta_font)
+            self.au.pack(side="right", padx=(0, 14), pady=(0, 5))
+            body = tk.Frame(r, bg=th["bg"])
+            body.pack(fill="both", expand=True, side="top")
+            self.text = tk.Text(body, bg=th["bg"], fg=th["text"], bd=0, highlightthickness=0, wrap="word",
+                                padx=18 if layout == "feed" else 26, pady=10, cursor="arrow", takefocus=0,
+                                font=(f, fs if layout != "feed" else max(11, int(fs * 0.72))))
+            if layout == "feed":
+                sb = tk.Scrollbar(body, command=self._feed_scroll, width=10)
+                sb.pack(side="right", fill="y")
+                self.text.configure(yscrollcommand=sb.set)
+                self.scrollbar = sb
+            self.text.pack(fill="both", expand=True, side="left")
+            self.text.bind("<MouseWheel>", self._wheel_scroll)
+            self.text.bind("<Button-4>", lambda e: self._wheel_scroll(e, -1))
+            self.text.bind("<Button-5>", lambda e: self._wheel_scroll(e, 1))
+            self.line_name = self.line_text = None
+            widgets = (r, bar, body, self.text, self.st, self.au)
+            self._style_text()
+
+        for w in widgets:
+            w.bind("<ButtonPress-1>", self.start_drag)
+            w.bind("<B1-Motion>", self.drag)
+            w.bind("<ButtonRelease-1>", self.end_drag)
+            w.bind("<Button-3>", self.menu)
+            w.bind("<Double-Button-1>", lambda e: "break")
+            w.bind("<Triple-Button-1>", lambda e: "break")
+            w.bind("<Control-MouseWheel>", self.ctrl_wheel)
+        self.place()
+        self._show_status()
+        self.show_level(0.0)
+        self.render()
+        self.root.after(60, self.render)  # ещё раз, когда окно примет новый размер
+
+    def _style_text(self):
+        t, u, th, f = self.text, self.cfg["ui"], self.th, self.family
+        fs = int(u["font_size"]) if u["layout"] != "feed" else max(11, int(int(u["font_size"]) * 0.72))
+        sp = float(u["spacing"])
+        name_fs = max(9, int(fs * 0.5))
+        just = "center" if (u["layout"] == "cinema" and u["align"] == "center") else "left"
+        gap = int(fs * 0.45 * sp)
+        t.tag_configure("cur", foreground=th["text"], font=(f, fs), spacing2=int(fs * 0.18 * sp))
+        t.tag_configure("old", foreground=th["old"], font=(f, int(fs * 0.86)), spacing2=int(fs * 0.15 * sp))
+        t.tag_configure("draft", foreground=th["draft"], font=(f, fs, "italic"), spacing2=int(fs * 0.18 * sp))
+        t.tag_configure("draft_old", foreground=th["draft_old"], font=(f, int(fs * 0.86), "italic"))
+        t.tag_configure("en", foreground=th["en"], font=(f, max(9, int(fs * 0.48))), spacing1=2)
+        t.tag_configure("time", foreground=th["time"], font=(f, max(8, int(fs * 0.4))))
+        t.tag_configure("hint", foreground=th["dim"], font=(f, int(fs * 0.8)))
+        t.tag_configure("just", justify=just)
+        t.tag_configure("entry", spacing1=gap)
+        t.tag_configure("first", spacing1=0)
+        for i, col in th["spk"].items():
+            t.tag_configure(f"name{i}", foreground=col, font=(f, name_fs, "bold"))
+        t.tag_raise("first")
+
+    # ------------------------------------------------------------ размещение
+    def dock(self):
+        u = self.cfg["ui"]
+        return u.get(f"dock_{u['layout']}", "free")
+
+    def _auto_height(self):
+        u = self.cfg["ui"]
+        fs, sp = int(u["font_size"]), float(u["spacing"])
+        line_px = self.tkfont.Font(family=self.family, size=fs).metrics("linespace")
+        name_px = self.tkfont.Font(family=self.family, size=max(9, int(fs * 0.5))).metrics("linespace")
+        meta_px = self.tkfont.Font(family=self.family, size=self.meta_font[1]).metrics("linespace")
+        if u["layout"] == "line":
+            return int(line_px * 1.5)
+        rows = int(u["rows"])  # сколько реплик помещается
+        entry = line_px + int(fs * 0.45 * sp) + (name_px if u["speakers"] else 0) + \
+            (name_px if u["show_original"] else 0)
+        return int(rows * entry + line_px * 0.6 + 2 * 10 + meta_px + 12)
+
+    def place(self):
+        u = self.cfg["ui"]
+        lay, dock = u["layout"], self.dock()
+        X, Y, W, H = work_area(self.root)
+        free = (u.get("free") or {}).get(lay)
+        if lay == "cinema":
+            w = int(W * max(30, min(100, int(u["cinema_width"]))) / 100)
+            h = self._auto_height()
+            x = X + (W - w) // 2
+            y = Y + 24 if dock == "top" else Y + H - h - 24
+        elif lay == "feed":
+            w = int(max(260, min(W // 2, int(u["feed_width"]))))
+            h = H
+            x = X if dock == "left" else X + W - w
+            y = Y
+        else:
+            w, h = W, self._auto_height()
+            x = X
+            y = Y if dock == "top" else Y + H - h
+        if dock == "free" and free:
+            x, y, w, h = free
+            if lay == "cinema":
+                h = max(h, 80)
+            x = max(X - w + 80, min(x, X + W - 80))
+            y = max(Y, min(y, Y + H - 40))
+        self.root.geometry(f"{int(w)}x{int(h)}+{int(x)}+{int(y)}")
+
+    def _on_configure(self, e):
+        if e.widget is self.root:
+            self.root.after_idle(self.render)
+
+    # ------------------------------------------------------------ отрисовка
+    def _lines_to_show(self, n):
+        if self.preview and not self.captions.lines and not self.captions.drafts and not self.captions.cur:
+            return [dict(x) for x in SAMPLE][-n:]
+        return self.captions.visible(n)
+
+    def render(self):
+        u = self.cfg["ui"]
+        if u["layout"] == "line":
+            return self._render_line()
         t = self.text
+        if t is None or not t.winfo_exists():
+            return
+        lay = u["layout"]
+        n = 200 if lay == "feed" else 8
+        lines = self._lines_to_show(n)
+        if lay == "feed" and not self.feed_follow:
+            pos = t.yview()
+        self._fill(lines, feed=(lay == "feed"))
+        avail = t.winfo_height() - 2 * int(t.cget("pady"))
+        if lay != "feed":  # в «Кино» — только то, что помещается целиком
+            while len(lines) > 1 and avail > 20 and self._overflows():
+                lines = lines[1:]
+                self._fill(lines, feed=False)
+        gap = max(0, avail - self._content_height() - 4)  # прижимаем текст к низу
+        t.tag_configure("first", spacing1=gap if lay != "feed" or gap > 0 else 0)
+        if lay == "feed" and not self.feed_follow:
+            t.yview_moveto(pos[0])
+        else:
+            t.see("end")
+
+    def _fill(self, lines, feed=False):
+        t, u = self.text, self.cfg["ui"]
         t.configure(state="normal")
         t.delete("1.0", "end")
+        t.tag_configure("first", spacing1=0)
         if not lines:
-            t.insert("end", "Жду английскую речь…", "hint")
-        show_en = self.cfg["ui"]["show_original"]
-        speakers = self.cfg["ui"]["speakers"]
+            t.insert("end", "Жду английскую речь…", ("hint", "just", "entry", "first"))
+        show_en, speakers = u["show_original"], u["speakers"]
+        prev_spk = None
         for i, ln in enumerate(lines):
             last = i == len(lines) - 1
+            head = ("just", "entry", "first") if i == 0 else ("just", "entry")
             if i:
-                t.insert("end", "\n")
+                t.insert("end", "\n", ("just",))
             spk = ln.get("spk")
-            if speakers and spk:
-                t.insert("end", f"Собеседник {spk}   ", f"spk{spk}" if last else f"spk{spk}o")
-            t.insert("end", ln["ru"], "cur" if last else "old")
-            if show_en and ln.get("en"):
-                t.insert("end", "\n" + ln["en"], "en")
+            same = feed and spk == prev_spk and spk is not None
+            if speakers and spk and not same:
+                t.insert("end", self.spk_name(spk), (f"name{spk}", f"spkname{spk}") + head)
+                if feed and ln.get("ts"):
+                    t.insert("end", "   " + time.strftime("%H:%M", time.localtime(ln["ts"])), ("time",) + head)
+                t.insert("end", "\n", (f"name{spk}",) + head)  # перенос мелким шрифтом, иначе строка имени высокая
+                head = ("just",)
+            prev_spk = spk
+            if ln.get("draft"):
+                style = "draft" if last else "draft_old"
+            elif feed:
+                style = "cur" if i >= len(lines) - 2 else "old"
+            else:
+                style = "cur" if last else "old"
+            t.insert("end", ln["ru"], (style,) + head)
+            if show_en and ln.get("en") and not ln.get("draft"):
+                t.insert("end", "\n" + ln["en"], ("en", "just"))
         t.configure(state="disabled")
 
+    def _overflows(self):
+        """Не помещается ли текст: прокручиваем к концу и смотрим, виден ли самый верх."""
+        t = self.text
+        t.update_idletasks()
+        t.see("end")
+        return t.yview()[0] > 0.0005 or self._content_height() > t.winfo_height() - 2 * int(t.cget("pady"))
+
     def _content_height(self):
+        t = self.text
         try:
-            return int(self.text.count("1.0", "end", "update", "ypixels")[0])
+            t.update_idletasks()
+            top, bot = t.yview()
+            vis = t.winfo_height() - 2 * int(t.cget("pady"))
+            return int(vis / max(bot - top, 1e-3)) if bot - top < 0.999 else self._exact_height()
         except Exception:
             return 0
 
-    def render(self):
-        """Показывает столько последних строк, сколько помещается целиком (без обрезанной сверху)."""
-        h = self.text.winfo_height() - 2 * int(self.text.cget("pady"))
-        n = 6
-        lines = self.captions.visible(n)
-        self._fill(lines)
-        while len(lines) > 1 and h > 20 and self._content_height() > h - 4:
-            lines = lines[1:]
-            self._fill(lines)
-        self.text.see("end")
+    def _exact_height(self):
+        try:
+            r = self.text.count("1.0", "end", "ypixels")
+            return int(r[0] if isinstance(r, tuple) else r)
+        except Exception:
+            return 0
 
-    # ---------- статус
+    def _render_line(self):
+        u, th = self.cfg["ui"], self.th
+        lines = self._lines_to_show(1)
+        if not lines:
+            self.line_name.configure(text="")
+            self.line_text.configure(text="Жду английскую речь…", fg=th["dim"],
+                                     font=(self.family, int(u["font_size"])))
+            return
+        ln = lines[-1]
+        spk = ln.get("spk")
+        self.line_name.configure(text=self.spk_name(spk) if (u["speakers"] and spk) else "",
+                                 fg=th["spk"].get(spk, th["meta"]))
+        fs = int(u["font_size"])
+        font = (self.family, fs, "italic") if ln.get("draft") else (self.family, fs)
+        txt = ln["ru"]
+        width = max(100, self.line_text.winfo_width())
+        fnt = self.tkfont.Font(family=self.family, size=fs)
+        if fnt.measure(txt) > width:  # не влезает — показываем конец фразы
+            while txt and fnt.measure("…" + txt) > width:
+                txt = txt[max(1, len(txt) // 12):]
+            txt = "…" + txt
+        self.line_text.configure(text=txt, fg=th["draft"] if ln.get("draft") else th["text"], font=font)
+
+    # ------------------------------------------------------------ лента: прокрутка
+    def _feed_scroll(self, *args):
+        self.text.yview(*args)
+        self.feed_follow = self.text.yview()[1] >= 0.999
+
+    def _wheel_scroll(self, e, direction=None):
+        if self.cfg["ui"]["layout"] != "feed":
+            return "break"
+        step = direction if direction is not None else (-1 if e.delta > 0 else 1)
+        self.text.yview_scroll(step * 3, "units")
+        self.feed_follow = self.text.yview()[1] >= 0.999
+        return "break"
+
+    # ------------------------------------------------------------ статус, звук, стоимость
     def set_status(self, text, important=False):
         self.status_text, self.status_important = text, important
         self._show_status()
 
     def _show_status(self):
-        txt = self.status_text or ENGINE_NAMES.get(self.cfg["engine"], "")
-        if self.latency is not None and not self.status_important and self.cfg["engine"] != "realtime":
-            txt += f" · {self.latency:.1f} с"
-        self.st.configure(text=txt, fg="#ff6b5e" if self.status_important else "#7a828a")
+        if self.router.paused:
+            txt, imp = "ПАУЗА — перевод остановлен, деньги не тратятся (Ctrl+Alt+P)", True
+        else:
+            txt = self.status_text or ENGINE_NAMES.get(self.cfg["engine"], "")
+            imp = self.status_important
+            mins, cost = USAGE.summary(self.cfg.get("prices", {}))
+            if not imp and mins >= 0.05:
+                m_txt = f"{mins:.1f}" if mins < 10 else f"{mins:.0f}"
+                txt += f"  ·  {m_txt} мин  ·  ≈ ${cost:.2f}"
+        try:
+            self.st.configure(text=txt, fg=self.th["err"] if imp else self.th["meta"])
+        except Exception:
+            pass
+
+    def update_cost(self):
+        self._show_status()
+        self.root.after(3000, self.update_cost)
 
     def show_level(self, v):
         n = sum(v > t for t in (0.002, 0.006, 0.015, 0.04, 0.1))
-        name = self.dev if len(self.dev) <= 26 else self.dev[:25] + "…"
-        self.au.configure(text=f"{name}  {'▮' * n}{'▯' * (5 - n)}", fg="#7a828a" if n else "#4f565d")
+        name = self.dev if len(self.dev) <= 24 else self.dev[:23] + "…"
+        try:
+            self.au.configure(text=(f"{name}  " if name else "") + "●" * n + "○" * (5 - n),
+                              fg=self.th["meta"] if n else self.th["dim"])
+        except Exception:
+            pass
 
     def watchdog(self):
         if self.dev and time.time() - self.last_level_t > 3:
-            self.au.configure(text=f"{self.dev[:26]} · тишина", fg="#4f565d")
+            try:
+                self.au.configure(text=f"{self.dev[:24]} · тишина", fg=self.th["dim"])
+            except Exception:
+                pass
         self.root.after(1000, self.watchdog)
 
-    # ---------- перемещение и размер
+    # ------------------------------------------------------------ мышь: перемещение, размер, имена
     def start_drag(self, e):
-        self.root.focus_force()
-        self._dx, self._dy = e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y()
+        self._drag = (e.x_root, e.y_root, self.root.winfo_x(), self.root.winfo_y(), e)
         return "break"
 
     def drag(self, e):
-        self.root.geometry(f"+{e.x_root - self._dx}+{e.y_root - self._dy}")
+        if not self._drag or self.dock() != "free":
+            return "break"
+        x0, y0, wx, wy, _ = self._drag
+        self.root.geometry(f"+{wx + e.x_root - x0}+{wy + e.y_root - y0}")
         return "break"
 
     def end_drag(self, e=None):
-        self.root.update_idletasks()
-        u = self.cfg["ui"]
-        u["x"], u["y"] = self.root.winfo_x(), self.root.winfo_y()
-        u["width"], u["height"] = self.root.winfo_width(), self.root.winfo_height()
-        save_cfg(self.cfg)
+        if self._drag and e is not None:
+            x0, y0, _, _, e0 = self._drag
+            if abs(e.x_root - x0) < 4 and abs(e.y_root - y0) < 4:
+                self._click(e0)  # это был щелчок, а не перетаскивание
+        self._drag = None
+        if self.dock() == "free":
+            self.root.update_idletasks()
+            X, Y, W, H = work_area(self.root)
+            w, h = self.root.winfo_width(), self.root.winfo_height()
+            x = max(X - w + 80, min(self.root.winfo_x(), X + W - 80))  # не даём уехать за экран
+            y = max(Y, min(self.root.winfo_y(), Y + H - 40))
+            self.root.geometry(f"+{x}+{y}")
+            u = self.cfg["ui"]
+            u.setdefault("free", {})[u["layout"]] = [x, y, w, h]
+            save_cfg(self.cfg)
         return "break"
+
+    def _click(self, e):
+        """Щелчок по имени собеседника — переименовать."""
+        spk = None
+        if self.text is not None and e.widget is self.text:
+            idx = self.text.index(f"@{e.x},{e.y}")
+            for tag in self.text.tag_names(idx):
+                if tag.startswith("spkname"):
+                    spk = int(tag[7:])
+        elif self.line_name is not None and e.widget is self.line_name:
+            for k in range(1, 5):
+                if self.line_name.cget("text") == self.spk_name(k):
+                    spk = k
+        if spk:
+            self.rename(spk)
 
     def start_resize(self, e):
         self._rs = (e.x_root, e.y_root, self.root.winfo_width(), self.root.winfo_height())
@@ -1396,67 +1985,68 @@ class Overlay:
 
     def resize(self, e):
         x0, y0, w0, h0 = self._rs
-        w = max(420, w0 + e.x_root - x0)
-        h = max(90, h0 + e.y_root - y0)
+        w, h = max(300, w0 + e.x_root - x0), max(70, h0 + e.y_root - y0)
         self.root.geometry(f"{w}x{h}+{self.root.winfo_x()}+{self.root.winfo_y()}")
-        self.cfg["ui"]["width"], self.cfg["ui"]["height"] = w, h
         return "break"
 
-    def wheel(self, e):
-        self.font(+2 if e.delta > 0 else -2)
+    def ctrl_wheel(self, e):
+        self.set_ui("font_size", max(12, min(72, int(self.cfg["ui"]["font_size"]) + (2 if e.delta > 0 else -2))))
         return "break"
 
-    def font(self, d):
-        u = self.cfg["ui"]
-        u["font_size"] = max(12, min(72, u["font_size"] + d))
-        self.apply_fonts()
+    # ------------------------------------------------------------ настройки
+    def set_ui(self, key, value, rebuild=True):
+        self.cfg["ui"][key] = value
         save_cfg(self.cfg)
+        if rebuild:
+            self.build()
 
-    def set_opacity(self, v):
-        self.cfg["ui"]["opacity"] = v
-        self.root.attributes("-alpha", v)
-        save_cfg(self.cfg)
-
-    # ---------- меню и настройки
     def set_engine(self, key, restart=False):
         self.cfg["engine"] = key
         save_cfg(self.cfg)
-        self.latency = None
         self.ctl.switch(key, restart)
         self.set_status(f"переключаю: {ENGINE_NAMES[key]}…")
 
-    def toggle(self, name):
-        self.cfg["ui"][name] = not self.cfg["ui"][name]
-        save_cfg(self.cfg)
-        self.apply_fonts()
+    def toggle_pause(self):
+        self.router.paused = not self.router.paused
+        if self.router.paused:
+            self.router.idle()
+            self.captions.finish()
+            rt = self.ctl.rt
+            if rt:  # сразу перестаём досылать тишину — она тоже оплачивается
+                with rt.lock:
+                    rt.buf, rt.last_audio = [], 0.0
+        log("Пауза" if self.router.paused else "Пауза снята")
+        self._show_status()
+
+    def toggle_hidden(self):
+        self.hidden = not self.hidden
+        if self.hidden:
+            self.root.withdraw()
+        else:
+            self.root.deiconify()
+            self.root.attributes("-topmost", True)
+            if sys.platform == "win32":
+                self.root.overrideredirect(True)
+            self.place()
 
     def menu(self, e):
         tk = self.tk
         m = tk.Menu(self.root, tearoff=0)
-        for key, nm in ENGINE_NAMES.items():
-            m.add_command(label=("● " if key == self.cfg["engine"] else "    ") + nm,
-                          command=lambda k=key: self.set_engine(k))
+        m.add_command(label="     Настройки…   Ctrl+Alt+S", command=lambda: self.root.after(120, self.open_settings))
+        m.add_command(label=("     Продолжить перевод" if self.router.paused else "     Пауза") + "   Ctrl+Alt+P",
+                      command=self.toggle_pause)
+        m.add_command(label="     Скрыть субтитры   Ctrl+Alt+H", command=self.toggle_hidden)
         m.add_separator()
-        u = self.cfg["ui"]
-        m.add_command(label=("✓ " if u["speakers"] else "    ") + "Подписывать собеседников",
-                      command=lambda: self.toggle("speakers"))
-        m.add_command(label="    Сбросить собеседников (новый звонок)", command=self.reset_speakers)
-        m.add_command(label=("✓ " if u["show_original"] else "    ") + "Показывать английский оригинал",
-                      command=lambda: self.toggle("show_original"))
-        m.add_command(label="    Шрифт крупнее   (Ctrl + колесо мыши)", command=lambda: self.font(+2))
-        m.add_command(label="    Шрифт мельче", command=lambda: self.font(-2))
-        op = tk.Menu(m, tearoff=0)
-        for v, nm in ((1.0, "Непрозрачный"), (0.92, "Почти непрозрачный"), (0.8, "Полупрозрачный")):
-            op.add_command(label=("● " if abs(u["opacity"] - v) < 0.04 else "    ") + nm,
-                           command=lambda v=v: self.set_opacity(v))
-        m.add_cascade(label="    Прозрачность", menu=op)
-        m.add_command(label="    Очистить субтитры", command=self.clear)
+        for key, nm in LAYOUT_NAMES.items():
+            m.add_command(label=("●  " if self.cfg["ui"]["layout"] == key else "     ") + nm,
+                          command=lambda k=key: self.set_ui("layout", k))
         m.add_separator()
-        m.add_command(label="    Ввести ключ OpenAI…", command=lambda: self.root.after(150, self.ask_key))
-        m.add_command(label="    Открыть папку стенограмм", command=self.open_transcripts)
-        m.add_command(label="    Открыть журнал", command=self.open_log)
+        m.add_command(label="     Очистить субтитры   Ctrl+Alt+X", command=self.clear)
+        m.add_command(label="     Новый звонок (сбросить собеседников)", command=self.reset_speakers)
+        m.add_command(label="     Открыть словарь терминов", command=self.open_glossary)
+        m.add_command(label="     Открыть папку стенограмм", command=self.open_transcripts)
         m.add_separator()
-        m.add_command(label="    Выход", command=lambda: self.root.after(50, self.root.destroy))
+        m.add_command(label="     Выход", command=lambda: self.root.after(50, self.root.destroy))
         try:
             m.tk_popup(e.x_root, e.y_root)
         finally:
@@ -1468,7 +2058,10 @@ class Overlay:
 
     def reset_speakers(self):
         self.tracker.reset()
-        self.set_status("собеседники сброшены")
+        self.names = {}
+        self.captions.finish()
+        self.set_status("новый звонок: собеседники сброшены")
+        self.render()
 
     def clear(self):
         self.captions.clear()
@@ -1480,36 +2073,38 @@ class Overlay:
         if hasattr(os, "startfile"):
             os.startfile(d)
 
+    def open_glossary(self):
+        load_glossary()
+        if hasattr(os, "startfile") and os.path.exists(GLOSSARY_PATH):
+            os.startfile(GLOSSARY_PATH)
+
     def open_log(self):
         if hasattr(os, "startfile") and os.path.exists(LOG_PATH):
             os.startfile(LOG_PATH)
 
-    def ask_key(self):
-        """Окно ввода ключа: кнопка «Вставить», Ctrl+V при любой раскладке."""
+    def _dialog(self, title):
         tk = self.tk
-        if self._key_win is not None and self._key_win.winfo_exists():
-            self._key_win.lift()
-            return
-        self.root.attributes("-topmost", False)
-        w = self._key_win = tk.Toplevel(self.root)
-        w.title("Ключ OpenAI")
+        w = tk.Toplevel(self.root)
+        w.title(title)
         w.attributes("-topmost", True)
         w.resizable(False, False)
-        tk.Label(w, text="Вставьте API-ключ OpenAI (начинается с sk-, но не sk-ant-):",
-                 font=(self.family, 10)).pack(padx=14, pady=(12, 6), anchor="w")
-        var = tk.StringVar(value=self.cfg["openai"]["api_key"])
-        ent = tk.Entry(w, textvariable=var, width=56, font=(self.family, 10))
-        ent.pack(padx=14, fill="x")
-        msg = tk.Label(w, text="Ключ берётся на platform.openai.com/api-keys", fg="#666",
-                       font=(self.family, 9))
-        msg.pack(padx=14, anchor="w")
+        return w
 
+    def _center_near(self, w):
+        w.update_idletasks()
+        X, Y, W, H = work_area(self.root)
+        x = X + (W - w.winfo_width()) // 2
+        y = Y + (H - w.winfo_height()) // 3
+        w.geometry(f"+{x}+{y}")
+        w.focus_force()
+
+    def _paste_bindings(self, ent, var):
         def paste(_=None):
             try:
                 var.set(self.root.clipboard_get().strip())
                 ent.icursor("end")
             except Exception:
-                msg.configure(text="В буфере обмена нет текста — скопируйте ключ ещё раз", fg="#c0392b")
+                pass
             return "break"
 
         def ctrl_key(ev):  # Ctrl+V / Ctrl+A при русской раскладке: смотрим код клавиши
@@ -1519,9 +2114,55 @@ class Overlay:
                 ent.select_range(0, "end")
                 return "break"
 
-        def close():
-            self.root.attributes("-topmost", True)
+        ent.bind("<Control-KeyPress>", ctrl_key)
+        ent.bind("<Shift-Insert>", paste)
+        return paste
+
+    def rename(self, spk):
+        tk = self.tk
+        w = self._dialog("Имя собеседника")
+        tk.Label(w, text=f"Как подписывать «{self.spk_name(spk)}»?", font=(self.family, 10)).pack(
+            padx=14, pady=(12, 6), anchor="w")
+        var = tk.StringVar(value=self.names.get(spk, ""))
+        ent = tk.Entry(w, textvariable=var, width=32, font=(self.family, 11))
+        ent.pack(padx=14, fill="x")
+        tk.Label(w, text="Пусто — снова «Собеседник N». Имена действуют до «Нового звонка».",
+                 fg="#777", font=(self.family, 9)).pack(padx=14, anchor="w")
+        self._paste_bindings(ent, var)
+
+        def ok(_=None):
+            name = var.get().strip()
+            if name:
+                self.names[spk] = name[:30]
+            else:
+                self.names.pop(spk, None)
             w.destroy()
+            self.render()
+
+        ent.bind("<Return>", ok)
+        row = tk.Frame(w)
+        row.pack(padx=14, pady=(6, 12), fill="x")
+        tk.Button(row, text="Отмена", width=10, command=w.destroy).pack(side="right")
+        tk.Button(row, text="OK", width=10, command=ok).pack(side="right", padx=6)
+        self._center_near(w)
+        ent.focus_set()
+
+    def ask_key(self):
+        """Окно ввода ключа: кнопка «Вставить», Ctrl+V при любой раскладке."""
+        tk = self.tk
+        if self._key_win is not None and self._key_win.winfo_exists():
+            self._key_win.lift()
+            return
+        w = self._key_win = self._dialog("Ключ OpenAI")
+        tk.Label(w, text="Вставьте API-ключ OpenAI (начинается с sk-, но не sk-ant-).\n"
+                         "Он сохранится — вводить при каждом запуске не нужно.",
+                 font=(self.family, 10), justify="left").pack(padx=14, pady=(12, 6), anchor="w")
+        var = tk.StringVar(value=self.cfg["openai"]["api_key"])
+        ent = tk.Entry(w, textvariable=var, width=58, font=(self.family, 10))
+        ent.pack(padx=14, fill="x")
+        msg = tk.Label(w, text="Ключ берётся на platform.openai.com/api-keys", fg="#666", font=(self.family, 9))
+        msg.pack(padx=14, anchor="w")
+        paste = self._paste_bindings(ent, var)
 
         def ok(_=None):
             key = var.get().strip()
@@ -1533,29 +2174,28 @@ class Overlay:
                 return
             self.cfg["openai"]["api_key"] = key
             save_cfg(self.cfg)
-            close()
+            log(f"Ключ сохранён в {CFG_PATH}")
+            w.destroy()
             eng = self.cfg["engine"] if self.cfg["engine"] in ("realtime", "openai") else "realtime"
             self.set_engine(eng, restart=True)
 
-        ent.bind("<Control-KeyPress>", ctrl_key)
-        ent.bind("<Shift-Insert>", paste)
         ent.bind("<Return>", ok)
         row = tk.Frame(w)
         row.pack(padx=14, pady=(4, 12), fill="x")
         tk.Button(row, text="Вставить из буфера", command=paste).pack(side="left")
-        tk.Button(row, text="Отмена", width=10, command=close).pack(side="right")
+        tk.Button(row, text="Отмена", width=10, command=w.destroy).pack(side="right")
         tk.Button(row, text="OK", width=10, command=ok).pack(side="right", padx=6)
-        w.protocol("WM_DELETE_WINDOW", close)
-        w.update_idletasks()
-        x = self.root.winfo_x() + max(0, (self.root.winfo_width() - w.winfo_width()) // 2)
-        y = self.root.winfo_y() - w.winfo_height() - 30
-        if y < 0:
-            y = self.root.winfo_y() + self.root.winfo_height() + 10
-        w.geometry(f"+{x}+{y}")
-        w.focus_force()
+        self._center_near(w)
         ent.focus_set()
 
-    # ---------- события
+    def open_settings(self):
+        if self._settings is not None and self._settings.win.winfo_exists():
+            self._settings.win.lift()
+            self._settings.win.focus_force()
+            return
+        self._settings = SettingsWindow(self)
+
+    # ------------------------------------------------------------ события
     def poll(self):
         changed = False
         now = time.time()
@@ -1571,13 +2211,20 @@ class Overlay:
                         self.show_level(0.0)
                     else:
                         self.dev = ""
-                        self.au.configure(text=msg[1], fg="#ff6b5e")
+                        self.au.configure(text=msg[1], fg=self.th["err"])
                 elif kind == "level":
                     self.last_level_t = now
                     if self.dev:
                         self.show_level(msg[1])
                 elif kind == "need_key":
                     self.root.after(300, self.ask_key)
+                elif kind == "hotkey":
+                    {"toggle": self.toggle_hidden, "pause": self.toggle_pause, "clear": self.clear,
+                     "settings": self.open_settings}[msg[1]]()
+                elif kind == "polish":
+                    self.captions.polish = msg[1]
+                    if not msg[1]:
+                        self.captions.settle(now, force=True)
                 elif kind == "ru_delta":
                     if self.status_important:
                         self.set_status("")
@@ -1585,20 +2232,18 @@ class Overlay:
                     changed = True
                 elif kind == "en_delta":
                     self.captions.en_delta(msg[1], msg[2])
-                    changed = changed or self.cfg["ui"]["show_original"]
                 elif kind == "line":
-                    _, spk, ru, en, lat = msg
-                    self.latency = lat
+                    _, spk, ru, en, lat, t_start, t_end = msg
                     if self.status_important:
                         self.status_text, self.status_important = "", False
-                    self._show_status()
-                    self.captions.add_line(spk, ru, en)
+                    self.captions.add_line(spk, ru, en, t_start, t_end)
+                    log(f"Чистовик через {lat:.1f} с после конца фразы")
                     changed = True
         except queue.Empty:
             pass
         if self.captions.tick(now):
             changed = True
-        if changed:
+        if changed and not self.hidden:
             self.render()
         self.root.after(60, self.poll)
 
@@ -1608,6 +2253,183 @@ class Overlay:
         finally:
             self.captions.finish()
             self.captions.settle(0, force=True)
+
+
+class SettingsWindow:
+    """Окно настроек с живым предпросмотром: всё меняется сразу на плашке."""
+
+    def __init__(self, ov):
+        import tkinter as tk
+        from tkinter import ttk
+        self.ov, self.tk = ov, tk
+        u = ov.cfg["ui"]
+        w = self.win = tk.Toplevel(ov.root)
+        w.title("Настройки субтитров")
+        w.attributes("-topmost", True)
+        w.resizable(False, False)
+        w.protocol("WM_DELETE_WINDOW", self.close)
+        ov.preview = True
+        ov.render()
+        f = ov.family
+        pad = {"padx": 14, "pady": 3}
+        nb = ttk.Notebook(w)
+        nb.pack(fill="both", expand=True, padx=10, pady=(10, 4))
+
+        # ---------- вкладка «Вид»
+        p1 = ttk.Frame(nb, padding=8)
+        nb.add(p1, text="Вид")
+        self.v_layout = tk.StringVar(value=u["layout"])
+        ttk.Label(p1, text="Вид плашки", font=(f, 10, "bold")).grid(row=0, column=0, sticky="w", **pad)
+        for i, (k, nm) in enumerate(LAYOUT_NAMES.items()):
+            ttk.Radiobutton(p1, text=nm, value=k, variable=self.v_layout, command=self.on_layout).grid(
+                row=1 + i, column=0, columnspan=2, sticky="w", padx=24)
+        ttk.Label(p1, text="Положение", font=(f, 10, "bold")).grid(row=4, column=0, sticky="w", **pad)
+        self.v_dock = tk.StringVar()
+        self.dock_box = ttk.Combobox(p1, textvariable=self.v_dock, state="readonly", width=34)
+        self.dock_box.grid(row=5, column=0, columnspan=2, sticky="w", padx=24)
+        self.dock_box.bind("<<ComboboxSelected>>", self.on_dock)
+        self._fill_docks()
+
+        r = 6
+        self.scales = {}
+        for key, label, lo, hi, step, fmt in (
+                ("font_size", "Размер текста", 12, 60, 1, "{:.0f}"),
+                ("spacing", "Межстрочный интервал", 0.8, 2.0, 0.05, "{:.2f}"),
+                ("opacity", "Непрозрачность фона", 0.4, 1.0, 0.01, "{:.0%}"),
+                ("rows", "Реплик на экране (Кино)", 1, 6, 1, "{:.0f}"),
+                ("cinema_width", "Ширина плашки «Кино», % экрана", 30, 100, 1, "{:.0f}"),
+                ("feed_width", "Ширина ленты, пикселей", 260, 900, 10, "{:.0f}")):
+            ttk.Label(p1, text=label).grid(row=r, column=0, sticky="w", **pad)
+            var = tk.DoubleVar(value=float(u[key]))
+            val = ttk.Label(p1, text=fmt.format(float(u[key])), width=6)
+            sc = ttk.Scale(p1, from_=lo, to=hi, variable=var, length=220,
+                           command=lambda v, k=key, var=var, val=val, st=step, fm=fmt: self.on_scale(k, var, val, st, fm))
+            sc.grid(row=r, column=1, sticky="w", padx=(0, 4))
+            val.grid(row=r, column=2, sticky="w")
+            self.scales[key] = var
+            r += 1
+
+        ttk.Label(p1, text="Тема", font=(f, 10, "bold")).grid(row=r, column=0, sticky="w", **pad)
+        self.v_theme = tk.StringVar(value=u["theme"])
+        tf = ttk.Frame(p1)
+        tf.grid(row=r, column=1, columnspan=2, sticky="w")
+        ttk.Radiobutton(tf, text="Тёмная", value="dark", variable=self.v_theme,
+                        command=lambda: ov.set_ui("theme", self.v_theme.get())).pack(side="left")
+        ttk.Radiobutton(tf, text="Светлая", value="light", variable=self.v_theme,
+                        command=lambda: ov.set_ui("theme", self.v_theme.get())).pack(side="left", padx=10)
+        r += 1
+        ttk.Label(p1, text="Текст в «Кино»", font=(f, 10, "bold")).grid(row=r, column=0, sticky="w", **pad)
+        self.v_align = tk.StringVar(value=u["align"])
+        af = ttk.Frame(p1)
+        af.grid(row=r, column=1, columnspan=2, sticky="w")
+        ttk.Radiobutton(af, text="По центру", value="center", variable=self.v_align,
+                        command=lambda: ov.set_ui("align", self.v_align.get())).pack(side="left")
+        ttk.Radiobutton(af, text="По левому краю", value="left", variable=self.v_align,
+                        command=lambda: ov.set_ui("align", self.v_align.get())).pack(side="left", padx=10)
+        r += 1
+        self.checks = {}
+        for key, label in (("speakers", "Подписывать собеседников (щелчок по имени — переименовать)"),
+                           ("show_draft", "Показывать черновик, пока человек говорит"),
+                           ("show_original", "Показывать английский оригинал")):
+            var = tk.BooleanVar(value=bool(u[key]))
+            ttk.Checkbutton(p1, text=label, variable=var,
+                            command=lambda k=key, v=var: ov.set_ui(k, bool(v.get()))).grid(
+                row=r, column=0, columnspan=3, sticky="w", **pad)
+            self.checks[key] = var
+            r += 1
+
+        # ---------- вкладка «Перевод»
+        p2 = ttk.Frame(nb, padding=8)
+        nb.add(p2, text="Перевод")
+        ttk.Label(p2, text="Режим", font=(f, 10, "bold")).grid(row=0, column=0, sticky="w", **pad)
+        self.v_engine = tk.StringVar(value=ov.cfg["engine"])
+        for i, (k, nm) in enumerate(ENGINE_NAMES.items()):
+            ttk.Radiobutton(p2, text=nm, value=k, variable=self.v_engine,
+                            command=lambda: ov.set_engine(self.v_engine.get())).grid(
+                row=1 + i, column=0, columnspan=2, sticky="w", padx=24)
+        ttk.Label(p2, text="Тема разговора", font=(f, 10, "bold")).grid(row=6, column=0, sticky="w", **pad)
+        self.v_topic = tk.StringVar(value=ov.cfg.get("topic", "product"))
+        for i, (k, (nm, _)) in enumerate(TOPICS.items()):
+            ttk.Radiobutton(p2, text=nm, value=k, variable=self.v_topic, command=self.on_topic).grid(
+                row=7 + i, column=0, columnspan=2, sticky="w", padx=24)
+        ttk.Label(p2, text="Ключ OpenAI", font=(f, 10, "bold")).grid(row=12, column=0, sticky="w", **pad)
+        kf = ttk.Frame(p2)
+        kf.grid(row=13, column=0, columnspan=2, sticky="w", padx=24)
+        k = ov.cfg["openai"]["api_key"]
+        self.key_lbl = ttk.Label(kf, text=(k[:7] + "…" + k[-4:]) if len(k) > 12 else "не задан")
+        self.key_lbl.pack(side="left")
+        ttk.Button(kf, text="Изменить…", command=ov.ask_key).pack(side="left", padx=10)
+        ttk.Label(p2, text="Словарь терминов", font=(f, 10, "bold")).grid(row=14, column=0, sticky="w", **pad)
+        gf = ttk.Frame(p2)
+        gf.grid(row=15, column=0, columnspan=2, sticky="w", padx=24)
+        ttk.Label(gf, text=f"{len(ov.ctl.glossary.check().terms)} терминов").pack(side="left")
+        ttk.Button(gf, text="Открыть словарь", command=ov.open_glossary).pack(side="left", padx=10)
+
+        # ---------- вкладка «Клавиши и файлы»
+        p3 = ttk.Frame(nb, padding=8)
+        nb.add(p3, text="Клавиши и файлы")
+        ttk.Label(p3, text="Горячие клавиши (работают поверх любой программы)", font=(f, 10, "bold")).grid(
+            row=0, column=0, columnspan=2, sticky="w", **pad)
+        for i, (_, _, label, desc) in enumerate(HOTKEYS):
+            ttk.Label(p3, text=label, font=(f, 10, "bold")).grid(row=1 + i, column=0, sticky="w", padx=24, pady=2)
+            ttk.Label(p3, text=desc).grid(row=1 + i, column=1, sticky="w", pady=2)
+        ttk.Label(p3, text="Плашка", font=(f, 10, "bold")).grid(row=6, column=0, sticky="w", **pad)
+        ttk.Label(p3, text="Правая кнопка мыши — меню. Ctrl + колесо — размер текста.\n"
+                           "В положении «Свободно»: перетаскивать мышью, размер — уголок ◢.").grid(
+            row=7, column=0, columnspan=2, sticky="w", padx=24)
+        ttk.Label(p3, text="Файлы", font=(f, 10, "bold")).grid(row=8, column=0, sticky="w", **pad)
+        ff = ttk.Frame(p3)
+        ff.grid(row=9, column=0, columnspan=2, sticky="w", padx=24)
+        ttk.Button(ff, text="Стенограммы", command=ov.open_transcripts).pack(side="left")
+        ttk.Button(ff, text="Журнал", command=ov.open_log).pack(side="left", padx=8)
+        ttk.Label(p3, text=f"Настройки и ключ хранятся в:\n{BASE}", foreground="#666").grid(
+            row=10, column=0, columnspan=2, sticky="w", padx=24, pady=(8, 0))
+
+        bf = ttk.Frame(w)
+        bf.pack(fill="x", padx=10, pady=(4, 10))
+        ttk.Button(bf, text="Готово", command=self.close).pack(side="right")
+        ttk.Label(bf, text="Изменения видны на плашке сразу и сохраняются сами.", foreground="#666").pack(side="left")
+        ov._center_near(w)
+
+    def _fill_docks(self):
+        lay = self.v_layout.get()
+        opts = DOCKS[lay]
+        self.dock_box["values"] = [nm for _, nm in opts]
+        cur = self.ov.cfg["ui"].get(f"dock_{lay}", opts[0][0])
+        self.v_dock.set(dict(opts).get(cur, opts[0][1]))
+
+    def on_layout(self):
+        self.ov.set_ui("layout", self.v_layout.get())
+        self._fill_docks()
+
+    def on_dock(self, e=None):
+        lay = self.v_layout.get()
+        key = {nm: k for k, nm in DOCKS[lay]}[self.v_dock.get()]
+        self.ov.set_ui(f"dock_{lay}", key)
+
+    def on_scale(self, key, var, val, step, fmt):
+        v = round(float(var.get()) / step) * step
+        if key in ("font_size", "rows", "cinema_width", "feed_width"):
+            v = int(v)
+        val.configure(text=fmt.format(v))
+        if self.ov.cfg["ui"].get(key) != v:
+            self.ov.cfg["ui"][key] = v
+            if hasattr(self, "_pending"):
+                self.win.after_cancel(self._pending)
+            self._pending = self.win.after(120, self._apply)
+
+    def _apply(self):
+        save_cfg(self.ov.cfg)
+        self.ov.build()
+
+    def on_topic(self):
+        self.ov.cfg["topic"] = self.v_topic.get()
+        save_cfg(self.ov.cfg)
+
+    def close(self):
+        self.ov.preview = False
+        self.win.destroy()
+        self.ov.render()
 
 
 # ================================================================ запуск
@@ -1627,7 +2449,8 @@ def main():
     level = lambda v: ui_q.put(("level", v))
     cap = (FileCapture(args.file, router, audio_status, level) if args.file
            else LoopbackCapture(router, audio_status, level))
-    ui = Overlay(cfg, ctl, ui_q, tracker)
+    ui = Overlay(cfg, ctl, ui_q, tracker, router)
+    Hotkeys(ui_q).start()
     ctl.start()
     cap.start()
     ui.run()
