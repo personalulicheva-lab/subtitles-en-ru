@@ -1,0 +1,469 @@
+2026-12-14 19:43:30 === Запуск. Папка настроек: C:\sub
+2026-12-14 19:43:30 СТАТУС Режим: Облако (OpenAI)
+2026-12-14 19:43:31 Захват звука: Наушники (WH-1000XM4) [Loopback], 48000 Гц, каналов 2
+2026-12-14 19:43:31 ЗВУК Наушники (WH-1000XM4)
+2026-12-14 19:43:41 Фраза 5.7 с
+2026-12-14 19:43:42 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:43:42 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:43:47 Фраза 5.9 с
+2026-12-14 19:43:48 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:43:48 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:43:54 Фраза 7.0 с
+2026-12-14 19:43:55 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:43:55 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:44:01 Фраза 7.0 с
+2026-12-14 19:44:02 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:44:02 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:44:08 Фраза 7.0 с
+2026-12-14 19:44:08 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:44:08 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:44:15 Фраза 7.0 с
+2026-12-14 19:44:16 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:44:16 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:44:16 Фраза 1.0 с
+2026-12-14 19:44:17 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:44:17 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:44:19 Фраза 2.5 с
+2026-12-14 19:44:19 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:44:19 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:44:26 Фраза 7.0 с
+2026-12-14 19:44:26 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:44:26 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:44:33 Фраза 7.0 с
+2026-12-14 19:44:33 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:44:33 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:44:40 Фраза 7.0 с
+2026-12-14 19:44:40 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:44:40 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:44:47 Фраза 7.0 с
+2026-12-14 19:44:47 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:44:47 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:44:51 Фраза 3.8 с
+2026-12-14 19:44:51 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:44:51 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:44:53 Фраза 2.5 с
+2026-12-14 19:44:53 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:44:53 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:45:00 Фраза 7.0 с
+2026-12-14 19:45:00 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:45:00 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:46:18 Фраза 1.9 с
+2026-12-14 19:46:18 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:46:18 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:48:15 === Запуск. Папка настроек: C:\sub
+2026-12-14 19:48:16 СТАТУС Режим: Облако (OpenAI)
+2026-12-14 19:48:16 Захват звука: Наушники (WH-1000XM4) [Loopback], 48000 Гц, каналов 2
+2026-12-14 19:48:16 ЗВУК Наушники (WH-1000XM4)
+2026-12-14 19:49:06 Фраза 1.4 с
+2026-12-14 19:49:06 Фраза 1.6 с
+2026-12-14 19:49:07 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:49:07 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:49:07 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:49:07 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:51:45 === Запуск. Папка настроек: C:\sub
+2026-12-14 19:51:45 СТАТУС Режим: Облако (OpenAI)
+2026-12-14 19:51:45 Захват звука: Наушники (WH-1000XM4) [Loopback], 48000 Гц, каналов 2
+2026-12-14 19:51:45 ЗВУК Наушники (WH-1000XM4)
+2026-12-14 19:52:37 === Запуск. Папка настроек: C:\sub
+2026-12-14 19:52:37 СТАТУС Режим: Облако (OpenAI)
+2026-12-14 19:52:37 Захват звука: Наушники (WH-1000XM4) [Loopback], 48000 Гц, каналов 2
+2026-12-14 19:52:37 ЗВУК Наушники (WH-1000XM4)
+2026-12-14 19:52:55 Фраза 7.0 с
+2026-12-14 19:52:55 Фраза 7.0 с
+2026-12-14 19:52:55 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:52:55 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:52:56 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 429 Client Error: Too Many Requests for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:52:56 СТАТУС Лимит или закончились деньги на счёте API
+2026-12-14 19:53:00 Фраза 5.1 с
+2026-12-14 19:53:00 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:53:00 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:56:16 Фраза 4.1 с
+2026-12-14 19:56:18 EN: "Closed. No. Closed. Who's your first celebrity crush?"
+2026-12-14 19:56:19 Фраза 6.6 с
+2026-12-14 19:56:19 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:56:19 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:56:20 Фраза 2.5 с
+2026-12-14 19:56:22 EN: 'First celebrity crush.'
+2026-12-14 19:56:26 Фраза 7.0 с
+2026-12-14 19:56:26 Фраза 7.0 с
+2026-12-14 19:56:26 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:56:26 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:56:28 EN: "Carol Channing. Oh, God. You're no good at this game. Who was your favorite talk show?"
+2026-12-14 19:56:33 Фраза 7.0 с
+2026-12-14 19:56:33 Фраза 7.0 с
+2026-12-14 19:56:33 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:56:33 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:56:34 EN: 'Co-host me. All right.'
+2026-12-14 19:56:40 Фраза 7.0 с
+2026-12-14 19:56:40 Фраза 7.0 с
+2026-12-14 19:56:40 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:56:40 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:56:41 EN: 'I got that one. I got that one. I feel good about that one. All right, I would ask you more, but--'
+2026-12-14 19:56:47 Фраза 6.6 с
+2026-12-14 19:56:47 Фраза 6.6 с
+2026-12-14 19:56:47 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:56:47 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:56:49 EN: "Oh, God. You're not going to answer me honestly. I will. I will. Out of all your co-stars, who's the best kisser?"
+2026-12-14 19:56:51 Фраза 3.6 с
+2026-12-14 19:56:51 Фраза 3.6 с
+2026-12-14 19:56:51 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:56:51 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:56:51 EN: 'Javier Bardem.'
+2026-12-14 19:58:45 Фраза 7.0 с
+2026-12-14 19:58:45 Фраза 7.0 с
+2026-12-14 19:58:45 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:58:45 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:58:46 EN: "Who is your favorite talk show host? Me. Who's your favorite talk show host?"
+2026-12-14 19:58:47 Фраза 2.2 с
+2026-12-14 19:58:47 Фраза 2.2 с
+2026-12-14 19:58:47 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:58:47 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:58:48 EN: 'Кто это такой-то?'
+2026-12-14 19:58:54 Фраза 6.6 с
+2026-12-14 19:58:54 Фраза 7.0 с
+2026-12-14 19:58:54 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:58:54 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:58:55 EN: 'I feel good about that one. Я чувствую хорошо, то есть я уверен, здесь нас интересует. Я буду.'
+2026-12-14 19:59:00 Фраза 6.2 с
+2026-12-14 19:59:00 Фраза 6.6 с
+2026-12-14 19:59:01 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:59:01 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:59:01 EN: ''
+2026-12-14 19:59:07 Фраза 7.0 с
+2026-12-14 19:59:07 Фраза 7.0 с
+2026-12-14 19:59:08 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:59:08 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:59:08 EN: 'I like it. I accept it. OK. All right. What is your--'
+2026-12-14 19:59:11 Фраза 3.1 с
+2026-12-14 19:59:11 Фраза 3.1 с
+2026-12-14 19:59:11 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:59:11 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:59:12 EN: 'What is your favorite swear word?'
+2026-12-14 19:59:16 Фраза 5.4 с
+2026-12-14 19:59:16 Фраза 5.4 с
+2026-12-14 19:59:16 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:59:16 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:59:16 EN: '- Ass. No, favorite swear word. - Yeah.'
+2026-12-14 19:59:19 Фраза 2.8 с
+2026-12-14 19:59:19 Фраза 2.8 с
+2026-12-14 19:59:19 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:59:19 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:59:20 EN: 'Really? Yeah.'
+2026-12-14 19:59:23 Фраза 2.9 с
+2026-12-14 19:59:23 Фраза 2.9 с
+2026-12-14 19:59:23 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:59:23 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:59:24 EN: "I'll keep it clean."
+2026-12-14 19:59:31 Фраза 7.0 с
+2026-12-14 19:59:31 Фраза 7.0 с
+2026-12-14 19:59:31 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:59:31 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:59:31 EN: "bollocks. All right, you're not being honest. What is the strangest place you've cooked up?"
+2026-12-14 19:59:32 Фраза 1.6 с
+2026-12-14 19:59:32 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:59:32 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:59:32 Фраза 1.6 с
+2026-12-14 19:59:33 EN: 'up with someone. What?'
+2026-12-14 19:59:36 Фраза 4.1 с
+2026-12-14 19:59:36 Фраза 4.2 с
+2026-12-14 19:59:36 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:59:36 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:59:37 EN: "Strangest place you've hooked up with someone."
+2026-12-14 19:59:39 Фраза 1.4 с
+2026-12-14 19:59:39 EN: 'Вау.'
+2026-12-14 19:59:43 Фраза 3.8 с
+2026-12-14 19:59:43 Фраза 5.3 с
+2026-12-14 19:59:43 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:59:43 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:59:43 EN: 'um...'
+2026-12-14 19:59:48 Фраза 5.0 с
+2026-12-14 19:59:48 Фраза 5.0 с
+2026-12-14 19:59:49 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:59:49 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 19:59:49 EN: 'Yeah. Your first celebrity crush. A car trunk.'
+2026-12-14 19:59:59 Фраза 1.9 с
+2026-12-14 19:59:59 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 19:59:59 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 20:00:01 Фраза 2.3 с
+2026-12-14 20:00:02 Фраза 2.3 с
+2026-12-14 20:00:02 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 20:00:02 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 20:00:03 EN: 'First celebrity crush.'
+2026-12-14 20:00:08 Фраза 5.7 с
+2026-12-14 20:00:08 Фраза 5.7 с
+2026-12-14 20:00:08 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 20:00:08 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
+2026-12-14 20:00:08 EN: "Carol Channing. Oh God. You're no good at this game."
+2026-12-14 20:01:42 Фраза 5.2 с
+2026-12-14 20:01:43 Ошибка распознавания/перевода
+Traceback (most recent call last):
+  File "subtitles.py", line 515, in run
+  File "subtitles.py", line 414, in stt
+  File "requests\models.py", line 1167, in raise_for_status
+requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.openai.com/v1/audio/transcriptions
+
+2026-12-14 20:01:43 СТАТУС Неверный API-ключ — правая кнопка мыши → «Ввести ключ…»
