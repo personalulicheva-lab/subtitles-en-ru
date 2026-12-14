@@ -1,0 +1,5 @@
+numpy
+requests
+PyAudioWPatch
+faster-whisper
+argostranslate
