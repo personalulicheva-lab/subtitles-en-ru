@@ -103,7 +103,7 @@ DEFAULT_CFG = {
            "rows": 3, "align": "center", "cinema_width": 70, "feed_width": 440,
            "show_original": False, "speakers": True, "show_draft": True, "free": {}},
     "prices": {"realtime_min": 0.034, "transcribe_min": 0.003, "text_in_1m": 1.25, "text_out_1m": 10.0},
-    "audio": {"pause_ms": 550, "max_segment_sec": 12, "min_rms": 0.004},
+    "audio": {"pause_ms": 900, "max_segment_sec": 15, "min_rms": 0.004},
     "save_transcript": True,
 }
 ENGINE_NAMES = {
@@ -166,8 +166,10 @@ def load_cfg():
         cfg.pop(k, None)
     for k in ("width", "height", "x", "y"):  # размеры окна прошлых версий
         cfg["ui"].pop(k, None)
-    if cfg["audio"].get("pause_ms") == 700:
-        cfg["audio"]["pause_ms"] = 550
+    if cfg["audio"].get("pause_ms") in (550, 600, 700):  # прошлые версии резали речь слишком мелко
+        cfg["audio"]["pause_ms"] = 900
+    if cfg["audio"].get("max_segment_sec") == 12:
+        cfg["audio"]["max_segment_sec"] = 15
     if cfg["ui"].get("layout") not in ("cinema", "feed", "line"):
         cfg["ui"]["layout"] = "cinema"
     if cfg.get("topic") not in TOPICS:
@@ -543,7 +545,7 @@ class Segmenter:
         self.on_probe = on_probe
         self.frame = int(rate * 0.03)
         self.pause_frames = max(1, int(pause_ms / 30))
-        self.soft_frames = int(min(max_sec, 6) / 0.03)  # после 6 с режем на первой короткой паузе
+        self.soft_frames = int(min(max_sec, 9) / 0.03)  # после 9 с режем на первой паузе между словами
         self.max_frames = int(max_sec / 0.03)
         self.probe_frames = int(1.2 / 0.03)
         self.min_rms = min_rms
@@ -583,7 +585,7 @@ class Segmenter:
         if self.on_probe and not self.probed and self.speech_frames >= self.probe_frames:
             self.probed = True
             self.on_probe(resample(np.concatenate(self.buf), self.rate, SR), self.t_start)
-        long_enough = len(self.buf) >= self.soft_frames and self.silent_run >= 5  # пауза 150 мс
+        long_enough = len(self.buf) >= self.soft_frames and self.silent_run >= 10  # пауза 300 мс
         if self.silent_run >= self.pause_frames or long_enough or len(self.buf) >= self.max_frames:
             self.flush()
 
@@ -1060,6 +1062,7 @@ class OpenAIEngine:
         self.stt_model, self.tr_model = self.stt_candidates[0], self.tr_candidates[0]
         self.reasoning_ok = True
         self.prompt_ok = True
+        self.prev_en = ""
         log(f"OpenAI по фразам: распознавание {self.stt_model}, перевод {self.tr_model}")
 
     @staticmethod
@@ -1074,6 +1077,8 @@ class OpenAIEngine:
         while True:
             data = {"model": self.stt_model, "language": "en"}
             hint = self.glossary.check().stt_prompt()
+            if self.prev_en:  # конец предыдущей фразы — чтобы распознавание не теряло связность
+                hint = (hint + " Previous: " + self.prev_en[-200:]).strip()
             if hint and self.prompt_ok:
                 data["prompt"] = hint
             r = self.rq.post(f"{self.base}/audio/transcriptions",
@@ -1088,7 +1093,10 @@ class OpenAIEngine:
                 continue
             r.raise_for_status()
             USAGE.add(stt=len(audio) / SR)
-            return r.json().get("text", "").strip()
+            text = r.json().get("text", "").strip()
+            if text:
+                self.prev_en = text
+            return text
 
     def translate(self, text, context):
         ctx_en = " ".join(e for e, _ in context[-2:])
@@ -1757,9 +1765,8 @@ class Overlay:
             x = X
             y = Y if dock == "top" else Y + H - h
         if dock == "free" and free:
-            x, y, w, h = free
-            if lay == "cinema":
-                h = max(h, 80)
+            x, y, w, _h = free
+            h = h if lay == "cinema" else _h  # высоту «Кино» всегда задаёт число реплик
             x = max(X - w + 80, min(x, X + W - 80))
             y = max(Y, min(y, Y + H - 40))
         self.root.geometry(f"{int(w)}x{int(h)}+{int(x)}+{int(y)}")
@@ -1814,7 +1821,7 @@ class Overlay:
             if i:
                 t.insert("end", "\n", ("just",))
             spk = ln.get("spk")
-            same = feed and spk == prev_spk and spk is not None
+            same = spk == prev_spk and spk is not None  # имя — только при смене говорящего
             if speakers and spk and not same:
                 t.insert("end", self.spk_name(spk), (f"name{spk}", f"spkname{spk}") + head)
                 if feed and ln.get("ts"):
@@ -1986,6 +1993,8 @@ class Overlay:
     def resize(self, e):
         x0, y0, w0, h0 = self._rs
         w, h = max(300, w0 + e.x_root - x0), max(70, h0 + e.y_root - y0)
+        if self.cfg["ui"]["layout"] == "cinema":
+            h = h0  # в «Кино» уголок меняет ширину, высота — по числу реплик
         self.root.geometry(f"{w}x{h}+{self.root.winfo_x()}+{self.root.winfo_y()}")
         return "break"
 
