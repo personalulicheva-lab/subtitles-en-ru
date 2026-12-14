@@ -15,7 +15,7 @@ jobs:
       - name: Install
         run: pip install numpy requests PyAudioWPatch pyinstaller
       - name: Build
-        run: pyinstaller --onefile --noconsole --name Subtitles-EN-RU subtitles.py
+        run: pyinstaller --onefile --noconsole --collect-all pyaudiowpatch --name Subtitles-EN-RU subtitles.py
       - uses: actions/upload-artifact@v6
         with:
           name: Subtitles-EN-RU
