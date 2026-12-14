@@ -30,7 +30,36 @@ if getattr(sys, "frozen", False):  # собранный .exe: настройки
     BASE = os.path.dirname(sys.executable)
 else:
     BASE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _writable(d):
+    try:
+        t = os.path.join(d, ".write_test")
+        open(t, "w").close()
+        os.remove(t)
+        return True
+    except Exception:
+        return False
+
+
+if not _writable(BASE):  # например, exe лежит в C:\ или Program Files
+    BASE = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "SubtitlesEN-RU")
+    os.makedirs(BASE, exist_ok=True)
 CFG_PATH = os.path.join(BASE, "config.json")
+LOG_PATH = os.path.join(BASE, "subtitles.log")
+
+
+def log(msg):
+    try:
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} {msg}\n")
+    except Exception:
+        pass
+
+
+def log_exc(prefix):
+    import traceback
+    log(prefix + "\n" + traceback.format_exc())
 SR = 16000  # частота, которую ждут распознаватели
 
 DEFAULT_CFG = {
@@ -157,9 +186,9 @@ class Segmenter:
 
 # ---------------------------------------------------------------- захват системного звука
 class LoopbackCapture(threading.Thread):
-    def __init__(self, cfg, seg_q, status):
+    def __init__(self, cfg, seg_q, status, level=lambda v: None):
         super().__init__(daemon=True)
-        self.cfg, self.seg_q, self.status = cfg, seg_q, status
+        self.cfg, self.seg_q, self.status, self.level = cfg, seg_q, status, level
 
     @staticmethod
     def _default_loopback(pyaudio, p):
@@ -182,8 +211,9 @@ class LoopbackCapture(threading.Thread):
     def run(self):
         try:
             import pyaudiowpatch as pyaudio
-        except ImportError:
-            self.status("Нет PyAudioWPatch: запустите run.bat ещё раз")
+        except Exception:
+            log_exc("Не загрузился модуль звука PyAudioWPatch")
+            self.status("Модуль звука не загрузился — см. subtitles.log")
             return
         a = self.cfg["audio"]
         while True:  # переподключаемся, если сменилось устройство вывода (надели наушники и т. п.)
@@ -204,15 +234,22 @@ class LoopbackCapture(threading.Thread):
                                 input_device_index=dev["index"],
                                 frames_per_buffer=int(rate * 0.03), stream_callback=cb)
                 stream.start_stream()
-                self.status(f"Слушаю: {dev['name'].replace(' [Loopback]', '')}", ready=True)
-                last_check = time.time()
+                log(f"Захват звука: {dev['name']}, {rate} Гц, каналов {ch}")
+                self.status(dev['name'].replace(' [Loopback]', ''), ready=True)
+                last_check = last_lvl = time.time()
+                peak = 0.0
                 while True:
                     try:
                         data = raw_q.get(timeout=0.3)
                         x = np.frombuffer(data, np.float32).reshape(-1, ch).mean(axis=1)
+                        if len(x):
+                            peak = max(peak, float(np.sqrt(np.mean(x * x))))
                         seg.feed(x)
                     except queue.Empty:
                         seg.idle()
+                    if time.time() - last_lvl > 0.25:
+                        self.level(peak)
+                        peak, last_lvl = 0.0, time.time()
                     if time.time() - last_check > 4:
                         last_check = time.time()
                         if self._current_default_name(pyaudio) != dev["name"]:
@@ -220,7 +257,8 @@ class LoopbackCapture(threading.Thread):
                             self.status("Сменилось устройство звука — переподключаюсь…")
                             break
             except Exception as e:
-                self.status(f"Ошибка звука: {str(e)[:100]} — повтор через 3 с")
+                log_exc("Ошибка захвата звука")
+                self.status(f"ошибка: {str(e)[:80]} — повтор через 3 с")
                 time.sleep(3)
             finally:
                 try:
@@ -235,9 +273,9 @@ class LoopbackCapture(threading.Thread):
 class FileCapture(threading.Thread):
     """Подаёт WAV-файл как будто он звучит в реальном времени — для проверки без звонка."""
 
-    def __init__(self, path, cfg, seg_q, status):
+    def __init__(self, path, cfg, seg_q, status, level=lambda v: None):
         super().__init__(daemon=True)
-        self.path, self.cfg, self.seg_q, self.status = path, cfg, seg_q, status
+        self.path, self.cfg, self.seg_q, self.status, self.level = path, cfg, seg_q, status, level
 
     def run(self):
         with wave.open(self.path, "rb") as w:
@@ -254,7 +292,9 @@ class FileCapture(threading.Thread):
         self.status(f"Файл: {os.path.basename(self.path)}", ready=True)
         step = int(rate * 0.1)
         for i in range(0, len(x), step):
-            seg.feed(x[i:i + step])
+            chunk = x[i:i + step]
+            self.level(float(np.sqrt(np.mean(chunk * chunk))) if len(chunk) else 0.0)
+            seg.feed(chunk)
             time.sleep(0.1)
         seg.feed(np.zeros(rate, np.float32))
         seg.idle()
@@ -428,6 +468,7 @@ class Worker(threading.Thread):
             self.log = open(os.path.join(d, fn), "a", encoding="utf-8")
 
     def status(self, text, ready=False):
+        log("СТАТУС " + text)
         self.ui_q.put(("status", text))
 
     def switch(self, key):
@@ -444,6 +485,7 @@ class Worker(threading.Thread):
             self.status(f"Режим: {self.engine.name}")
             return True
         except Exception as e:
+            log_exc(f"Не запустился режим {key}")
             self.engine = None
             self.engine_key = None
             self.status(f"{ENGINES[key].name}: {e}")
@@ -453,7 +495,13 @@ class Worker(threading.Thread):
     def run(self):
         self._ensure_engine()
         while True:
-            audio = self.seg_q.get()
+            try:
+                audio = self.seg_q.get(timeout=0.5)
+            except queue.Empty:
+                if self.want and self.engine is None:  # сменили режим или ввели ключ
+                    self._ensure_engine()
+                continue
+            log(f"Фраза {len(audio) / SR:.1f} с")
             # если фраз накопилось много — склеиваем, чтобы не отставать
             while self.seg_q.qsize() > 1 and len(audio) < SR * 20:
                 audio = np.concatenate([audio, self.seg_q.get()])
@@ -465,6 +513,7 @@ class Worker(threading.Thread):
             try:
                 t0 = time.time()
                 en = eng.stt(audio)
+                log(f"EN: {en!r}")
                 if en.lower().strip() in HALLUCINATIONS:
                     continue
                 self.ui_q.put(("en", en))
@@ -476,6 +525,7 @@ class Worker(threading.Thread):
                     self.log.write(f"[{ts}] EN: {en}\n[{ts}] RU: {ru}\n\n")
                     self.log.flush()
             except Exception as e:
+                log_exc("Ошибка распознавания/перевода")
                 self.status(friendly_error(e))
 
 
@@ -500,13 +550,21 @@ class Overlay:
         self.prev = tk.Label(r, fg="#7d858c", **pad)
         self.cur = tk.Label(r, fg="#ffffff", **pad)
         self.en = tk.Label(r, fg="#9aa3ab", **pad)
-        self.st = tk.Label(r, fg="#e8251a", bg="#0b0c0e", anchor="w", font=("Segoe UI", 10))
-        for wdg in (self.prev, self.cur, self.en, self.st):
+        self.bar = tk.Frame(r, bg="#0b0c0e")
+        self.st = tk.Label(self.bar, fg="#e8251a", bg="#0b0c0e", anchor="w", font=("Segoe UI", 10))
+        self.au = tk.Label(self.bar, fg="#9aa3ab", bg="#0b0c0e", anchor="e", font=("Segoe UI", 10),
+                           text="Звук: подключаюсь…")
+        self.st.pack(side="left", fill="x", expand=True)
+        self.au.pack(side="right")
+        self.dev, self.last_level = "", 0.0
+        for wdg in (self.prev, self.cur, self.en):
             wdg.pack(fill="x", padx=18)
+        self.bar.pack(fill="x", padx=18)
+        self.st_ref = self.bar
         self.cur.configure(text="Жду английскую речь…")
         self.apply_fonts()
 
-        for wdg in (r, self.prev, self.cur, self.en, self.st):
+        for wdg in (r, self.prev, self.cur, self.en, self.st, self.au, self.bar):
             wdg.bind("<ButtonPress-1>", self.start_drag)
             wdg.bind("<B1-Motion>", self.drag)
             wdg.bind("<Button-3>", self.menu)
@@ -525,7 +583,7 @@ class Overlay:
         self.cur.configure(font=("Segoe UI Semibold", fs), wraplength=w - 40)
         self.en.configure(font=("Segoe UI", max(10, int(fs * 0.5))), wraplength=w - 40)
         if u["show_original"]:
-            self.en.pack(fill="x", padx=18, before=self.st)
+            self.en.pack(fill="x", padx=18, before=self.bar)
         else:
             self.en.pack_forget()
         self.root.after(10, self.fit)
@@ -533,7 +591,7 @@ class Overlay:
     def fit(self):
         r = self.root
         r.update_idletasks()
-        h = sum(wd.winfo_reqheight() for wd in (self.prev, self.cur, self.en, self.st)
+        h = sum(wd.winfo_reqheight() for wd in (self.prev, self.cur, self.en, self.bar)
                 if wd.winfo_manager()) + 16
         old_h = r.winfo_height()
         bottom = r.winfo_y() + (old_h if old_h > 20 else h)  # нижний край остаётся на месте
@@ -605,6 +663,8 @@ class Overlay:
                       command=lambda: os.startfile(os.path.join(BASE, "transcripts"))
                       if hasattr(os, "startfile") else None)
         m.add_command(label="Ввести ключ OpenAI…", command=self.ask_key)
+        m.add_command(label="Открыть журнал (subtitles.log)",
+                      command=lambda: os.startfile(LOG_PATH) if hasattr(os, "startfile") and os.path.exists(LOG_PATH) else None)
         m.add_separator()
         m.add_command(label="Выход", command=self.root.destroy)
         m.tk_popup(e.x_root, e.y_root)
@@ -616,6 +676,18 @@ class Overlay:
                 msg = self.ui_q.get_nowait()
                 if msg[0] == "status":
                     self.st.configure(text=msg[1])
+                elif msg[0] == "audio":
+                    if msg[2]:  # подключились к устройству
+                        self.dev = msg[1]
+                        self.last_level_t = time.time()
+                        self.show_level(0.0)
+                    else:  # ошибка звука
+                        self.dev = ""
+                        self.au.configure(text=f"Звук: {msg[1]}", fg="#e8251a")
+                elif msg[0] == "level":
+                    self.last_level_t = time.time()
+                    self.show_level(msg[1])
+                    continue
                 elif msg[0] == "en":
                     self.en.configure(text=msg[1])
                 elif msg[0] == "ru":
@@ -630,7 +702,21 @@ class Overlay:
             self.fit()
         self.root.after(80, self.poll)
 
+    def show_level(self, v):
+        steps = [0.002, 0.006, 0.015, 0.04, 0.1]
+        n = sum(v > t for t in steps)
+        bars = "▮" * n + "▯" * (5 - n)
+        name = self.dev if len(self.dev) <= 28 else self.dev[:27] + "…"
+        self.au.configure(text=f"Звук: {name}  {bars}" if name else f"Звук: {bars}",
+                          fg="#9aa3ab" if n else "#5b646c")
+
+    def watchdog(self):
+        if self.dev and time.time() - getattr(self, "last_level_t", 0) > 3:
+            self.au.configure(text=f"Звук: {self.dev[:28]} — не приходит", fg="#e8251a")
+        self.root.after(1000, self.watchdog)
+
     def run(self):
+        self.root.after(1000, self.watchdog)
         self.root.mainloop()
 
 
@@ -644,8 +730,11 @@ def main():
         save_cfg(cfg)
     seg_q, ui_q = queue.Queue(), queue.Queue()
     worker = Worker(cfg, seg_q, ui_q)
-    status = lambda t, ready=False: ui_q.put(("status", t))
-    cap = FileCapture(args.file, cfg, seg_q, status) if args.file else LoopbackCapture(cfg, seg_q, status)
+    log(f"=== Запуск. Папка настроек: {BASE}")
+    audio_status = lambda t, ready=False: (log("ЗВУК " + t), ui_q.put(("audio", t, ready)))
+    level = lambda v: ui_q.put(("level", v))
+    cap = (FileCapture(args.file, cfg, seg_q, audio_status, level) if args.file
+           else LoopbackCapture(cfg, seg_q, audio_status, level))
     ui = Overlay(cfg, worker, ui_q)
     worker.start()
     cap.start()
