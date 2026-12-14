@@ -1,0 +1,22 @@
+name: Build EXE
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: pip install numpy requests PyAudioWPatch pyinstaller
+      - name: Build
+        run: pyinstaller --onefile --noconsole --name Subtitles-EN-RU subtitles.py
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Subtitles-EN-RU
+          path: dist/Subtitles-EN-RU.exe
