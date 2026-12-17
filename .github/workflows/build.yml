@@ -1,10 +1,9 @@
-
 name: Build EXE
- 
+
 on:
   push:
   workflow_dispatch:
- 
+
 jobs:
   build:
     runs-on: windows-latest
@@ -14,9 +13,9 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install
-        run: pip install numpy requests websocket-client PyAudioWPatch pyinstaller
+        run: pip install numpy requests websocket-client PyAudioWPatch sv-ttk pyinstaller
       - name: Build
-        run: pyinstaller --onefile --noconsole --collect-all pyaudiowpatch --name Subtitles-EN-RU subtitles.py
+        run: pyinstaller --onefile --noconsole --collect-all pyaudiowpatch --collect-data sv_ttk --name Subtitles-EN-RU subtitles.py
       - uses: actions/upload-artifact@v6
         with:
           name: Subtitles-EN-RU
