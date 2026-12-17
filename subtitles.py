@@ -61,15 +61,33 @@ _log_lock = threading.Lock()
 
 def log(msg):
     try:
+        with _log_lock:
+            try:
+                if os.path.getsize(LOG_PATH) > 5_000_000:  # журнал не больше ~5 МБ
+                    os.replace(LOG_PATH, LOG_PATH + ".old")
+            except OSError:
+                pass
         with _log_lock, open(LOG_PATH, "a", encoding="utf-8") as f:
             f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} {msg}\n")
     except Exception:
         pass
 
 
+_last_exc = {"text": "", "n": 0}
+
+
 def log_exc(prefix):
+    """Ошибка с подробностями; одинаковые подряд не повторяем (только счётчик)."""
     import traceback
-    log(prefix + "\n" + traceback.format_exc())
+    tb = traceback.format_exc()
+    key = prefix + tb.strip().splitlines()[-1] if tb.strip() else prefix
+    if key == _last_exc["text"]:
+        _last_exc["n"] += 1
+        if _last_exc["n"] in (10, 100, 1000):
+            log(f"{prefix}: та же ошибка повторилась {_last_exc['n']} раз")
+        return
+    _last_exc["text"], _last_exc["n"] = key, 0
+    log(prefix + "\n" + tb)
 
 
 if sys.stderr is None or sys.stdout is None:  # .exe без консоли: печать — в журнал
@@ -790,8 +808,8 @@ def friendly_error(e):
         return "неверный ключ OpenAI — правая кнопка мыши → «Ввести ключ OpenAI…»"
     if code == 403:
         return "сервис отказал в доступе (часто: недоступен из вашего региона)"
-    if code == 429:
-        if "quota" in (server_message(e) + str(e)).lower():
+    if code == 429 or is_billing_problem(server_message(e)):
+        if is_billing_problem(server_message(e) + " " + str(e)):
             return "на счёте OpenAI закончились деньги — пополните в Billing"
         return "слишком много запросов — подождите немного"
     name = e.__class__.__name__
@@ -814,16 +832,28 @@ def is_model_error(text):
 
 
 # ================================================================ синхронный перевод (поток)
+BILLING_CODES = ("credit_balance_exhausted", "insufficient_quota", "billing", "quota")
+
+
+def is_billing_problem(text):
+    t = (text or "").lower()
+    return any(k in t for k in BILLING_CODES) or "no credits" in t
+
+
 class RealtimeSession(threading.Thread):
     """gpt-realtime-translate: звук уходит потоком, перевод приходит кусочками, пока человек говорит."""
+
+    VOICE_RMS = 0.003  # тише этого — тишина: её не отправляем (оплачивается каждая секунда звука)
+    TAIL = 3.0  # после звука ещё столько секунд шлём тишину — так просит API, чтобы закончить фразу
 
     def __init__(self, cfg, ui_q, status):
         super().__init__(daemon=True)
         self.cfg, self.ui_q, self.status = cfg, ui_q, status
         self.lock = threading.Lock()
         self.buf = []
-        self.last_audio = 0.0
+        self.last_audio = 0.0  # когда последний раз звучал звук (не тишина)
         self.stopped = threading.Event()
+        self.wake = threading.Event()  # «Продолжить» после пустого счёта
         self.ws = None
         o = cfg["openai"]
         base = o["base_url"].rstrip("/")
@@ -835,12 +865,19 @@ class RealtimeSession(threading.Thread):
 
     def feed(self, x, rate):
         x24 = resample(x, rate, RT_SR)
+        loud = len(x24) and float(np.sqrt(np.mean(x24 * x24))) > self.VOICE_RMS
+        now = time.time()
         with self.lock:
-            self.buf.append(x24)
-            self.last_audio = time.time()
+            if loud:
+                self.last_audio = now
+            if now - self.last_audio < self.TAIL:
+                self.buf.append(x24)
+            else:
+                self.buf = []  # тишина (например, видео на паузе) — не отправляем и не платим
 
     def stop(self):
         self.stopped.set()
+        self.wake.set()
         ws = self.ws
         if ws:
             try:
@@ -853,28 +890,25 @@ class RealtimeSession(threading.Thread):
                 pass
 
     def _sender(self, ws):
-        """Каждые 100 мс отправляет накопленный звук; в паузах до 3 с шлёт тишину (так просит API)."""
-        last = time.time()
+        """Каждые 100 мс отправляет накопленный звук. Тишину дольше 3 с не отправляет."""
         while not self.stopped.is_set() and self.ws is ws:
             time.sleep(0.1)
-            now = time.time()
             with self.lock:
                 chunks, self.buf = self.buf, []
-                recent = now - self.last_audio < 3
-            if chunks:
-                pcm = np.concatenate(chunks)
-            elif recent:
-                pcm = np.zeros(int(RT_SR * min(now - last, 0.5)), np.float32)
-            else:
-                last = now
-                continue  # долгая тишина — не тратим деньги
-            last = now
+            if not chunks:
+                continue
+            pcm = np.concatenate(chunks)
             try:
                 ws.send(json.dumps({"type": "session.input_audio_buffer.append",
                                     "audio": base64.b64encode(to_pcm16(pcm)).decode("ascii")}))
                 USAGE.add(rt=len(pcm) / RT_SR)
             except Exception:
                 return
+
+    def _wait(self, seconds):
+        """Ждём перед новой попыткой; «Продолжить» в меню прерывает ожидание."""
+        self.wake.clear()
+        self.wake.wait(seconds)
 
     def run(self):
         import websocket
@@ -886,6 +920,8 @@ class RealtimeSession(threading.Thread):
                 self.ui_q.put(("need_key",))
                 return
             ws = None
+            billing = False
+            got_text = False
             try:
                 self.status("подключаюсь к OpenAI…")
                 ws = websocket.create_connection(
@@ -898,7 +934,6 @@ class RealtimeSession(threading.Thread):
                 threading.Thread(target=self._sender, args=(ws,), daemon=True).start()
                 log(f"Синхронный перевод: подключено ({self.url})")
                 self.status("синхронный перевод")
-                backoff = 2
                 while not self.stopped.is_set():
                     try:
                         raw = ws.recv()
@@ -909,6 +944,8 @@ class RealtimeSession(threading.Thread):
                     ev = json.loads(raw)
                     t = ev.get("type", "")
                     if t == "session.output_transcript.delta":
+                        if not got_text:
+                            got_text, backoff = True, 2  # соединение рабочее — сбрасываем паузу между попытками
                         self.ui_q.put(("ru_delta", ev.get("delta", ""), time.time()))
                     elif t == "session.input_transcript.delta":
                         self.ui_q.put(("en_delta", ev.get("delta", ""), time.time()))
@@ -920,8 +957,10 @@ class RealtimeSession(threading.Thread):
                             self.status("неверный ключ OpenAI", True)
                             self.ui_q.put(("need_key",))
                             self.stopped.set()
-                        elif "quota" in (code + msg).lower():
-                            self.status("на счёте OpenAI закончились деньги — пополните в Billing", True)
+                        elif is_billing_problem(code + " " + msg):
+                            billing = True
+                        elif code == "session_expired":
+                            backoff = 0  # сессия длится не больше 60 минут — сразу открываем новую
                         else:
                             self.status(f"OpenAI: {msg[:110] or code}", True)
                     elif t == "session.closed":
@@ -930,14 +969,24 @@ class RealtimeSession(threading.Thread):
                 if self.stopped.is_set():
                     break
                 code = http_code(e)
-                log_exc("Синхронный перевод: ошибка")
                 if code == 401:
                     self.status(friendly_error(e), True)
                     self.ui_q.put(("need_key",))
                     return
+                if billing or is_billing_problem(str(e)) or code == 429 and is_billing_problem(server_message(e)):
+                    log("Синхронный перевод: на счёте нет денег — ждём пополнения")
+                    self.status("на счёте OpenAI нет денег — пополните Billing, потом меню → «Продолжить»", True)
+                    self.ui_q.put(("billing",))
+                    self._wait(600)
+                    continue
+                if backoff == 0:
+                    log("Синхронный перевод: сессия истекла (60 минут) — открываю новую")
+                    backoff = 2
+                    continue
+                log_exc("Синхронный перевод: ошибка")
                 self.status(f"{friendly_error(e)} — переподключение через {backoff} с", True)
-                time.sleep(backoff)
-                backoff = min(backoff * 2, 30)
+                self._wait(backoff)
+                backoff = min(backoff * 2, 60)
             finally:
                 self.ws = None
                 if ws:
@@ -1207,8 +1256,7 @@ class Controller(threading.Thread):
             self.router.rt = self.rt
             self.rt.start()
             self.active = key
-            if self.cfg.get("polish_transcript"):
-                self._start_polish()
+            self._start_polish()
             return
         try:
             self.engine = PHRASE_ENGINES[key](self.cfg, self.status, self.glossary)
@@ -1229,7 +1277,8 @@ class Controller(threading.Thread):
                     self.retry_at = time.time() + 10
 
     def _start_polish(self):
-        """Уточнение для синхронного режима; если не вышло (нет сети) — повторим через 30 с."""
+        """Фоновое распознавание английского в синхронном режиме (для помощника и стенограммы);
+        перевод фраз — только если включён «аккуратный перевод в стенограмму». Нет сети — повтор через 30 с."""
         try:
             self.engine = OpenAIEngine(self.cfg, lambda *a, **k: None, self.glossary)
             self.history = []
@@ -1255,14 +1304,9 @@ class Controller(threading.Thread):
                 self._activate(key)
             elif key is None and self.active:
                 self._stop_current()
-            elif self.active == "realtime":
-                want_polish = bool(self.cfg.get("polish_transcript"))
-                if want_polish and self.engine is None and \
-                        time.time() >= getattr(self, "polish_retry_at", 0) and not key_problem(self.cfg):
-                    self._start_polish()
-                elif not want_polish and self.engine is not None:
-                    self.engine = None
-                    self.router.by_phrase = False
+            elif self.active == "realtime" and self.engine is None and \
+                    time.time() >= getattr(self, "polish_retry_at", 0) and not key_problem(self.cfg):
+                self._start_polish()
             try:
                 audio, spk, t_start, t_end = self.seg_q.get(timeout=0.3)
             except queue.Empty:
@@ -1294,6 +1338,9 @@ class Controller(threading.Thread):
             log(f"EN: {en!r}")
             if en.lower().strip() in HALLUCINATIONS:
                 continue
+            self.ui_q.put(("en_seg", spk, en, t_start, t_end))
+            if self.active == "realtime" and not self.cfg.get("polish_transcript"):
+                continue  # английский нужен помощнику; перевод уже идёт синхронно
             try:
                 ru = eng.translate(en, self.history[-6:])
                 self.history = (self.history + [(en, ru)])[-20:]
@@ -1319,6 +1366,7 @@ class Roll:
 
     ENDS = (".", "?", "!", "…")
     PAUSE = 2.5  # пауза в переводе, после которой начинаем новую строку
+    PARA_CHARS = 200  # после стольких символов новый абзац начинается на ближайшем конце предложения
 
     def __init__(self, cfg, tracker, transcript):
         self.cfg, self.tracker, self.transcript = cfg, tracker, transcript
@@ -1347,7 +1395,9 @@ class Roll:
     def _start(self, spk, t):
         self.finish()
         st = self.tracker.last_start_before(t - 0.3)
-        p = {"spk": spk, "text": "", "t0": t, "os": st if st is not None else t - 2, "done": False}
+        self.next_id = getattr(self, "next_id", 0) + 1
+        p = {"spk": spk, "text": "", "t0": t, "t1": t, "os": st if st is not None else t - 2, "done": False,
+             "id": self.next_id}
         self.paras.append(p)
         if len(self.paras) > 400:
             self.paras = self.paras[-300:]
@@ -1366,6 +1416,10 @@ class Roll:
             if self.pending_spk is not None and c["text"].strip() and \
                     (c["text"].rstrip().endswith(self.ENDS) or t - self.pending_t > 2.5):
                 c = self._start(self.pending_spk, t)
+        # длинный монолог: новый абзац на конце предложения (каждые ~2–3 предложения или после паузы)
+        if c is not None and self.pending_spk is None and c["text"].rstrip().endswith(self.ENDS) and \
+                (len(c["text"]) > self.PARA_CHARS or t - self.last_delta > 1.2):
+            c = self._start(c["spk"], t)
         if c is None:
             if self.hold is not None:
                 self.hold[1] += text
@@ -1384,6 +1438,7 @@ class Roll:
         if not text:
             return
         c["text"] += text
+        c["t1"] = t
         self.last_delta = t
         self.out.append(("text", text))
 
@@ -1453,7 +1508,9 @@ class Transcript:
             who = f"Собеседник {line['spk']}: " if line.get("spk") else ""
             if line.get("en"):
                 self.f.write(f"[{ts}] EN {who}{line['en']}\n")
-            self.f.write(f"[{ts}] RU {who}{line['ru']}\n\n")
+            if line.get("ru"):
+                self.f.write(f"[{ts}] RU {who}{line['ru']}\n")
+            self.f.write("\n")
             self.f.flush()
         except Exception:
             log_exc("Не удалось записать стенограмму")
@@ -1476,7 +1533,10 @@ DOCKS = {"cinema": [("bottom", "Снизу"), ("top", "Сверху"), ("free", 
 HOTKEYS = [("toggle", 0x48, "Ctrl+Alt+H", "скрыть / показать субтитры"),
            ("pause", 0x50, "Ctrl+Alt+P", "пауза перевода (деньги не тратятся)"),
            ("clear", 0x58, "Ctrl+Alt+X", "очистить субтитры"),
-           ("settings", 0x53, "Ctrl+Alt+S", "настройки")]
+           ("settings", 0x53, "Ctrl+Alt+S", "настройки"),
+           ("reply", 0x52, "Ctrl+Alt+R", "подсказать ответ"),
+           ("chat", 0x4D, "Ctrl+Alt+M", "сообщение в чат (по-русски → английский в буфере)"),
+           ("missed", 0x57, "Ctrl+Alt+W", "что я пропустила (последние 5 минут)")]
 
 def work_area(root):
     """Область экрана без панели задач."""
@@ -1491,6 +1551,63 @@ def work_area(root):
         except Exception:
             pass
     return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
+
+
+WIN_PAL = {  # окна настроек и помощника — в стиле Windows 11
+    "dark": {"bg": "#1c1c1c", "card": "#2b2b2b", "fg": "#f3f3f3", "text2": "#d0d0d0", "muted": "#9a9a9a",
+             "accent": "#57c8ff", "say": "#e0b84f", "border": "#3a3a3a"},
+    "light": {"bg": "#fafafa", "card": "#ffffff", "fg": "#1b1b1b", "text2": "#3a3a3a", "muted": "#6e6e6e",
+              "accent": "#005fb8", "say": "#8a6200", "border": "#d6d6d6"},
+}
+
+
+def win_pal(cfg):
+    return WIN_PAL.get(cfg["ui"].get("theme", "dark"), WIN_PAL["dark"])
+
+
+def apply_window_theme(root, cfg):
+    """Современная тема для окон (Sun Valley, как в Windows 11); если её нет — системная."""
+    mode = "dark" if cfg["ui"].get("theme", "dark") == "dark" else "light"
+    try:
+        import sv_ttk
+        from tkinter import ttk
+        sv_ttk.set_theme(mode, root)
+        pal = win_pal(cfg)
+        st = ttk.Style(root)
+        # фон панелей задаём явно — иначе в некоторых сборках вкладки остаются светлыми
+        for k in (".", "TFrame", "TLabel", "TNotebook", "TCheckbutton", "TRadiobutton"):
+            st.configure(k, background=pal["bg"])
+        for k in ("TLabel", "TCheckbutton", "TRadiobutton"):
+            st.configure(k, foreground=pal["fg"])
+        return True
+    except Exception:
+        try:
+            from tkinter import ttk
+            st = ttk.Style(root)
+            st.theme_use("vista" if "vista" in st.theme_names() else "clam")
+        except Exception:
+            pass
+        return False
+
+
+def style_toplevel(win, cfg):
+    """Фон окна и тёмная полоса заголовка в Windows 10/11."""
+    pal = win_pal(cfg)
+    try:
+        win.configure(bg=pal["bg"])
+    except Exception:
+        pass
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            win.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
+            val = ctypes.c_int(1 if cfg["ui"].get("theme", "dark") == "dark" else 0)
+            for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (новые и старые сборки)
+                if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(val), ctypes.sizeof(val)) == 0:
+                    break
+        except Exception:
+            pass
 
 
 class Hotkeys(threading.Thread):
@@ -1530,6 +1647,9 @@ class Overlay:
         self.cfg, self.ctl, self.ui_q, self.tracker, self.router = cfg, ctl, ui_q, tracker, router
         self.transcript = Transcript(cfg)
         self.roll = Roll(cfg, tracker, self.transcript)
+        self.en_segs = []  # английский оригинал фраз: (собеседник, текст, начало, конец)
+        self.assistant = Assistant(cfg, ctl.glossary)
+        self._assist = None
         self.names = {}  # номер собеседника -> имя, которое вписала пользовательница
         self.dev, self.last_level_t = "", 0.0
         self.status_text, self.status_important = "", False
@@ -1551,6 +1671,7 @@ class Overlay:
         r.overrideredirect(True)
         r.attributes("-topmost", True)
         self.family = self._pick_family()
+        apply_window_theme(r, cfg)
         self.build()
 
         r.after(100, self.poll)
@@ -1649,9 +1770,12 @@ class Overlay:
         t.tag_configure("old", foreground=th["old"])
         t.tag_configure("cur", foreground=th["text"])
         t.tag_configure("hint", foreground=th["dim"])
+        # отступ между абзацами — только в «Ленте» (в «Кино» строки должны быть одной высоты)
+        t.tag_configure("pstart", spacing1=self.gap + (int(fs * 0.7) if u["layout"] == "feed" else 0))
         for i, col in th["spk"].items():
             t.tag_configure(f"name{i}", foreground=col, font=(f, fs, "bold"))
         t.tag_raise("cur")
+        self._para_first = False
 
     def line_px(self):
         return self.tkfont.Font(family=self.family, size=self.fs).metrics("linespace") + self.gap
@@ -1718,7 +1842,9 @@ class Overlay:
             self._hint = False
             for p in paras:
                 self._new_para(p, live=False)
-                t.insert("end", p["text"], ("old", "cur") if p is paras[-1] and not p["done"] else ("old",))
+                tags = (("old", "cur") if p is paras[-1] and not p["done"] else ("old",)) + (self._pid,)
+                t.insert("end", p["text"], tags + (("pstart",) if self._para_first else ()))
+                self._para_first = False
         t.configure(state="disabled")
         t.see("end")
         self.feed_follow = True
@@ -1732,8 +1858,11 @@ class Overlay:
         if t.get("end-2c", "end-1c") not in ("\n", ""):
             t.insert("end", "\n")
         spk = p.get("spk")
+        self._para_first = True
+        self._pid = f"pid{p.get('id', 0)}"
         if self.cfg["ui"]["speakers"] and spk and spk != self._prev_spk:
-            t.insert("end", self.spk_name(spk) + "   ", (f"name{spk}", f"spkname{spk}"))
+            t.insert("end", self.spk_name(spk) + "   ", (f"name{spk}", f"spkname{spk}", "pstart"))
+            self._para_first = False
         self._prev_spk = spk if spk else self._prev_spk
 
     def apply_roll(self):
@@ -1746,7 +1875,8 @@ class Overlay:
             if kind == "new":
                 self._new_para(val)
             else:
-                t.insert("end", val, ("old", "cur"))
+                t.insert("end", val, ("old", "cur", self._pid, "pstart") if self._para_first else ("old", "cur", self._pid))
+                self._para_first = False
         self.roll.out = []
         lines = int(t.index("end-1c").split(".")[0])
         if lines > 3000:  # очень длинный звонок — убираем самое старое
@@ -1843,19 +1973,21 @@ class Overlay:
         return "break"
 
     def _click(self, e):
-        """Щелчок по имени собеседника — переименовать."""
-        spk = None
+        """Щелчок по имени собеседника — переименовать; по тексту — «Что это значит?»."""
+        spk, pid = None, None
         if self.text is not None and e.widget is self.text:
             idx = self.text.index(f"@{e.x},{e.y}")
             for tag in self.text.tag_names(idx):
                 if tag.startswith("spkname"):
                     spk = int(tag[7:])
-        elif self.line_name is not None and e.widget is self.line_name:
-            for k in range(1, 5):
-                if self.line_name.cget("text") == self.spk_name(k):
-                    spk = k
+                elif tag.startswith("pid"):
+                    pid = int(tag[3:])
         if spk:
             self.rename(spk)
+        elif pid:
+            para = next((p for p in self.roll.paras if p.get("id") == pid), None)
+            if para and para["text"].strip():
+                ExplainWindow(self, para)
 
     def start_resize(self, e):
         self._rs = (e.x_root, e.y_root, self.root.winfo_width(), self.root.winfo_height())
@@ -1877,6 +2009,11 @@ class Overlay:
     def set_ui(self, key, value, rebuild=True):
         self.cfg["ui"][key] = value
         save_cfg(self.cfg)
+        if key == "theme":
+            apply_window_theme(self.root, self.cfg)
+            for w in self.root.winfo_children():
+                if isinstance(w, self.tk.Toplevel):
+                    style_toplevel(w, self.cfg)
         if rebuild:
             self.build()
 
@@ -1895,8 +2032,16 @@ class Overlay:
             if rt:  # сразу перестаём досылать тишину — она тоже оплачивается
                 with rt.lock:
                     rt.buf, rt.last_audio = [], 0.0
+        elif self.ctl.rt:
+            self.ctl.rt.wake.set()  # после паузы сразу пробуем подключиться снова
         log("Пауза" if self.router.paused else "Пауза снята")
         self._show_status()
+
+    def retry_now(self):
+        self.billing = False
+        if self.ctl.rt:
+            self.ctl.rt.wake.set()
+        self.set_status("подключаюсь к OpenAI…")
 
     def toggle_hidden(self):
         self.hidden = not self.hidden
@@ -1916,6 +2061,15 @@ class Overlay:
         m.add_command(label=("     Продолжить перевод" if self.router.paused else "     Пауза") + "   Ctrl+Alt+P",
                       command=self.toggle_pause)
         m.add_command(label="     Скрыть субтитры   Ctrl+Alt+H", command=self.toggle_hidden)
+        if getattr(self, "billing", False):
+            m.add_command(label="     Продолжить (баланс пополнен)", command=self.retry_now)
+        m.add_separator()
+        m.add_command(label="     Подсказать ответ…   Ctrl+Alt+R", command=lambda: self.root.after(120, lambda: self.open_assistant("reply")))
+        m.add_command(label="     Сказать по-английски…", command=lambda: self.root.after(120, lambda: self.open_assistant("say")))
+        m.add_command(label="     Сообщение в чат…   Ctrl+Alt+M", command=lambda: self.root.after(120, lambda: self.open_assistant("chat")))
+        m.add_command(label="     Что я пропустила?   Ctrl+Alt+W", command=lambda: self.root.after(120, lambda: self.open_assistant("missed")))
+        m.add_command(label="     Итоги встречи и письмо…", command=lambda: self.root.after(120, lambda: self.open_assistant("summary")))
+        m.add_command(label="     Слова звонка…", command=lambda: self.root.after(120, lambda: self.open_assistant("words")))
         m.add_separator()
         for key, nm in LAYOUT_NAMES.items():
             m.add_command(label=("●  " if self.cfg["ui"]["layout"] == key else "     ") + nm,
@@ -1935,6 +2089,35 @@ class Overlay:
             except Exception:
                 pass
         return "break"
+
+    def open_assistant(self, tab="reply"):
+        if self._assist is not None and self._assist.win.winfo_exists():
+            self._assist.select(tab)
+            return
+        self._assist = AssistantWindow(self, tab)
+
+    def conversation(self, minutes=None, en_only=False):
+        """Текст разговора для помощника: английский оригинал и синхронный перевод, по времени."""
+        since = time.time() - minutes * 60 if minutes else 0
+        items = []
+        for spk, en, t0, t1 in self.en_segs:
+            if t1 >= since and en.strip():
+                items.append((t0, spk, "EN", en.strip()))
+        if not en_only:
+            for p in self.roll.paras:
+                if p.get("t1", p["t0"]) >= since and p["text"].strip():
+                    items.append((p["t0"] - self.roll.lag, p.get("spk"), "RU", p["text"].strip()))
+        items.sort(key=lambda x: x[0])
+        lines = [f"[{self.spk_name(s) if s else 'Собеседник'}] {lang}: {txt}" for _, s, lang, txt in items]
+        text = "\n".join(lines)
+        return text[-60000:]
+
+    def english_for(self, para):
+        """Английский оригинал, который соответствует абзацу субтитров (по времени речи)."""
+        lag = self.roll.lag
+        a, b = para["t0"] - lag - 0.7, para.get("t1", para["t0"]) - lag + 1.0
+        parts = [en for _, en, t0, t1 in self.en_segs if t1 >= a and t0 <= b]
+        return " ".join(parts).strip()
 
     def reset_speakers(self):
         self.tracker.reset()
@@ -1964,10 +2147,15 @@ class Overlay:
 
     def _dialog(self, title):
         tk = self.tk
+        from tkinter import ttk
         w = tk.Toplevel(self.root)
         w.title(title)
         w.attributes("-topmost", True)
         w.resizable(False, False)
+        style_toplevel(w, self.cfg)
+        body = ttk.Frame(w, padding=18)
+        body.pack(fill="both", expand=True)
+        w.body = body
         return w
 
     def _center_near(self, w):
@@ -2000,14 +2188,15 @@ class Overlay:
 
     def rename(self, spk):
         tk = self.tk
+        from tkinter import ttk
         w = self._dialog("Имя собеседника")
-        tk.Label(w, text=f"Как подписывать «{self.spk_name(spk)}»?", font=(self.family, 10)).pack(
-            padx=14, pady=(12, 6), anchor="w")
+        b, f = w.body, self.family
+        ttk.Label(b, text=f"Как подписывать «{self.spk_name(spk)}»?", font=(f, 12, "bold")).pack(anchor="w")
         var = tk.StringVar(value=self.names.get(spk, ""))
-        ent = tk.Entry(w, textvariable=var, width=32, font=(self.family, 11))
-        ent.pack(padx=14, fill="x")
-        tk.Label(w, text="Пусто — снова «Собеседник N». Имена действуют до «Нового звонка».",
-                 fg="#777", font=(self.family, 9)).pack(padx=14, anchor="w")
+        ent = ttk.Entry(b, textvariable=var, width=34, font=(f, 11))
+        ent.pack(fill="x", pady=(10, 4))
+        ttk.Label(b, text="Пусто — снова «Собеседник N». Имена действуют до «Нового звонка».",
+                  foreground=win_pal(self.cfg)["muted"], font=(f, 9)).pack(anchor="w")
         self._paste_bindings(ent, var)
 
         def ok(_=None):
@@ -2020,37 +2209,39 @@ class Overlay:
             self.redraw()
 
         ent.bind("<Return>", ok)
-        row = tk.Frame(w)
-        row.pack(padx=14, pady=(6, 12), fill="x")
-        tk.Button(row, text="Отмена", width=10, command=w.destroy).pack(side="right")
-        tk.Button(row, text="OK", width=10, command=ok).pack(side="right", padx=6)
+        row = ttk.Frame(b)
+        row.pack(fill="x", pady=(14, 0))
+        ttk.Button(row, text="Отмена", command=w.destroy).pack(side="right")
+        ttk.Button(row, text="Сохранить", style="Accent.TButton", command=ok).pack(side="right", padx=8)
         self._center_near(w)
         ent.focus_set()
 
     def ask_key(self):
         """Окно ввода ключа: кнопка «Вставить», Ctrl+V при любой раскладке."""
         tk = self.tk
+        from tkinter import ttk
         if self._key_win is not None and self._key_win.winfo_exists():
             self._key_win.lift()
             return
         w = self._key_win = self._dialog("Ключ OpenAI")
-        tk.Label(w, text="Вставьте API-ключ OpenAI (начинается с sk-, но не sk-ant-).\n"
-                         "Он сохранится — вводить при каждом запуске не нужно.",
-                 font=(self.family, 10), justify="left").pack(padx=14, pady=(12, 6), anchor="w")
+        b, f, pal = w.body, self.family, win_pal(self.cfg)
+        ttk.Label(b, text="Ключ OpenAI", font=(f, 14, "bold")).pack(anchor="w")
+        ttk.Label(b, text="Начинается с sk- (но не sk-ant-). Сохранится — вводить при каждом запуске не нужно.",
+                  foreground=pal["muted"], font=(f, 10)).pack(anchor="w", pady=(2, 10))
         var = tk.StringVar(value=self.cfg["openai"]["api_key"])
-        ent = tk.Entry(w, textvariable=var, width=58, font=(self.family, 10))
-        ent.pack(padx=14, fill="x")
-        msg = tk.Label(w, text="Ключ берётся на platform.openai.com/api-keys", fg="#666", font=(self.family, 9))
-        msg.pack(padx=14, anchor="w")
+        ent = ttk.Entry(b, textvariable=var, width=60, font=(f, 10))
+        ent.pack(fill="x")
+        msg = ttk.Label(b, text="Ключ берётся на platform.openai.com/api-keys", foreground=pal["muted"], font=(f, 9))
+        msg.pack(anchor="w", pady=(4, 0))
         paste = self._paste_bindings(ent, var)
 
         def ok(_=None):
             key = var.get().strip()
             if key.startswith("sk-ant-"):
-                msg.configure(text="Это ключ Claude (Anthropic), а нужен ключ OpenAI", fg="#c0392b")
+                msg.configure(text="Это ключ Claude (Anthropic), а нужен ключ OpenAI", foreground="#e5534b")
                 return
             if not key.startswith("sk-"):
-                msg.configure(text="Ключ OpenAI начинается с sk-", fg="#c0392b")
+                msg.configure(text="Ключ OpenAI начинается с sk-", foreground="#e5534b")
                 return
             self.cfg["openai"]["api_key"] = key
             save_cfg(self.cfg)
@@ -2060,11 +2251,11 @@ class Overlay:
             self.set_engine(eng, restart=True)
 
         ent.bind("<Return>", ok)
-        row = tk.Frame(w)
-        row.pack(padx=14, pady=(4, 12), fill="x")
-        tk.Button(row, text="Вставить из буфера", command=paste).pack(side="left")
-        tk.Button(row, text="Отмена", width=10, command=w.destroy).pack(side="right")
-        tk.Button(row, text="OK", width=10, command=ok).pack(side="right", padx=6)
+        row = ttk.Frame(b)
+        row.pack(fill="x", pady=(14, 0))
+        ttk.Button(row, text="Вставить из буфера", command=paste).pack(side="left")
+        ttk.Button(row, text="Отмена", command=w.destroy).pack(side="right")
+        ttk.Button(row, text="Сохранить", style="Accent.TButton", command=ok).pack(side="right", padx=8)
         self._center_near(w)
         ent.focus_set()
 
@@ -2098,9 +2289,13 @@ class Overlay:
                         self.show_level(msg[1])
                 elif kind == "need_key":
                     self.root.after(300, self.ask_key)
+                elif kind == "billing":
+                    self.billing = True
                 elif kind == "hotkey":
                     {"toggle": self.toggle_hidden, "pause": self.toggle_pause, "clear": self.clear,
-                     "settings": self.open_settings}[msg[1]]()
+                     "settings": self.open_settings, "reply": lambda: self.open_assistant("reply"),
+                     "chat": lambda: self.open_assistant("chat"),
+                     "missed": lambda: self.open_assistant("missed")}[msg[1]]()
                 elif kind == "polish":
                     pass
                 elif kind == "ru_delta":
@@ -2110,10 +2305,18 @@ class Overlay:
                     changed = True
                 elif kind == "en_delta":
                     pass
+                elif kind == "en_seg":
+                    _, spk, en, t_start, t_end = msg
+                    self.en_segs.append((spk, en, t_start, t_end))
+                    self.en_segs = self.en_segs[-3000:]
+                    if not self.cfg.get("polish_transcript"):
+                        self.transcript.write({"spk": spk, "ru": "", "en": en})
                 elif kind == "line":
                     _, spk, ru, en, lat, t_start, t_end = msg
                     if self.status_important:
                         self.status_text, self.status_important = "", False
+                    if self.cfg["engine"] != "realtime":
+                        self.en_segs.append((spk, en, t_start, t_end))
                     if self.cfg["engine"] == "realtime":
                         # аккуратный перевод фразы — только в стенограмму, на экране его нет
                         self.transcript.write({"spk": spk, "ru": ru, "en": en})
@@ -2144,6 +2347,7 @@ class SettingsWindow:
         self.ov, self.tk = ov, tk
         u = ov.cfg["ui"]
         w = self.win = tk.Toplevel(ov.root)
+        style_toplevel(w, ov.cfg)
         w.title("Настройки субтитров")
         w.attributes("-topmost", True)
         w.resizable(False, False)
@@ -2241,21 +2445,23 @@ class SettingsWindow:
         for i, (_, _, label, desc) in enumerate(HOTKEYS):
             ttk.Label(p3, text=label, font=(f, 10, "bold")).grid(row=1 + i, column=0, sticky="w", padx=24, pady=2)
             ttk.Label(p3, text=desc).grid(row=1 + i, column=1, sticky="w", pady=2)
-        ttk.Label(p3, text="Плашка", font=(f, 10, "bold")).grid(row=6, column=0, sticky="w", **pad)
-        ttk.Label(p3, text="Правая кнопка мыши — меню. Ctrl + колесо — размер текста.\n"
+        r3 = len(HOTKEYS) + 1
+        ttk.Label(p3, text="Плашка", font=(f, 10, "bold")).grid(row=r3, column=0, sticky="w", **pad)
+        ttk.Label(p3, text="Правая кнопка мыши — меню и помощник. Щелчок по абзацу — «Что это значит?»,\n"
+                           "по имени — переименовать. Ctrl + колесо — размер текста.\n"
                            "В положении «Свободно»: перетаскивать мышью, размер — уголок ◢.").grid(
-            row=7, column=0, columnspan=2, sticky="w", padx=24)
-        ttk.Label(p3, text="Файлы", font=(f, 10, "bold")).grid(row=8, column=0, sticky="w", **pad)
+            row=r3 + 1, column=0, columnspan=2, sticky="w", padx=24)
+        ttk.Label(p3, text="Файлы", font=(f, 10, "bold")).grid(row=r3 + 2, column=0, sticky="w", **pad)
         ff = ttk.Frame(p3)
-        ff.grid(row=9, column=0, columnspan=2, sticky="w", padx=24)
+        ff.grid(row=r3 + 3, column=0, columnspan=2, sticky="w", padx=24)
         ttk.Button(ff, text="Стенограммы", command=ov.open_transcripts).pack(side="left")
         ttk.Button(ff, text="Журнал", command=ov.open_log).pack(side="left", padx=8)
         ttk.Label(p3, text=f"Настройки и ключ хранятся в:\n{BASE}", foreground="#666").grid(
-            row=10, column=0, columnspan=2, sticky="w", padx=24, pady=(8, 0))
+            row=r3 + 4, column=0, columnspan=2, sticky="w", padx=24, pady=(8, 0))
 
         bf = ttk.Frame(w)
         bf.pack(fill="x", padx=10, pady=(4, 10))
-        ttk.Button(bf, text="Готово", command=self.close).pack(side="right")
+        ttk.Button(bf, text="Готово", style="Accent.TButton", command=self.close).pack(side="right")
         ttk.Label(bf, text="Изменения видны на плашке сразу и сохраняются сами.", foreground="#666").pack(side="left")
         ov._center_near(w)
 
@@ -2300,6 +2506,476 @@ class SettingsWindow:
 
     def close(self):
         self.win.destroy()
+
+
+# ================================================================ помощник: ответы, чат, объяснения, итоги
+class Assistant:
+    """Текстовые запросы к OpenAI для помощника (ответы, чат, объяснения, итоги) и озвучка."""
+
+    TTS_PREF = ["gpt-4o-mini-tts", "tts-1"]
+
+    def __init__(self, cfg, glossary):
+        self.cfg, self.glossary = cfg, glossary
+        self.models = None
+        self.reasoning_ok = True
+        self.json_ok = True
+
+    def _rq(self):
+        import requests
+        kp = key_problem(self.cfg)
+        if kp:
+            raise RuntimeError(kp)
+        s = requests.Session()
+        s.headers["Authorization"] = f"Bearer {self.cfg['openai']['api_key']}"
+        return s, self.cfg["openai"]["base_url"].rstrip("/")
+
+    def _model_list(self, rq, base):
+        if self.models is None:
+            available = set()
+            try:
+                r = rq.get(f"{base}/models", timeout=15)
+                if r.status_code == 200:
+                    available = {m["id"] for m in r.json().get("data", [])}
+                elif r.status_code == 401:
+                    r.raise_for_status()
+            except Exception as e:
+                if http_code(e) == 401:
+                    raise
+            want = self.cfg["openai"].get("translate_model", "auto")
+            self.models = OpenAIEngine._candidates(want, OpenAIEngine.TR_PREF, available)
+        return self.models
+
+    def context_block(self):
+        g = self.glossary.check()
+        topic = TOPICS.get(self.cfg.get("topic", "product"), TOPICS["product"])[1]
+        return f"Тема: {topic} {g.topic}".strip()
+
+    def chat(self, system, user, as_json=False):
+        rq, base = self._rq()
+        models = self._model_list(rq, base)
+        r = None
+        for _ in range(len(models) + 3):
+            body = {"model": models[0], "messages": [{"role": "system", "content": system},
+                                                    {"role": "user", "content": user}]}
+            if self.reasoning_ok:
+                body["reasoning_effort"] = "none"
+            if as_json and self.json_ok:
+                body["response_format"] = {"type": "json_object"}
+            r = rq.post(f"{base}/chat/completions", json=body, timeout=60)
+            if r.status_code in (400, 403, 404):
+                t = r.text.lower()
+                if "reasoning" in t and self.reasoning_ok:
+                    self.reasoning_ok = False
+                    continue
+                if "response_format" in t and self.json_ok:
+                    self.json_ok = False
+                    continue
+                if is_model_error(t) and len(models) > 1:
+                    models.pop(0)
+                    continue
+            r.raise_for_status()
+            j = r.json()
+            u = j.get("usage") or {}
+            USAGE.add(tin=int(u.get("prompt_tokens", 0) or 0), tout=int(u.get("completion_tokens", 0) or 0))
+            text = j["choices"][0]["message"]["content"].strip()
+            if not as_json:
+                return text
+            a, b = text.find("{"), text.rfind("}")
+            return json.loads(text[a:b + 1] if a >= 0 else text)
+        r.raise_for_status()
+        raise RuntimeError("не нашлось доступной модели")
+
+    def tts(self, text):
+        rq, base = self._rq()
+        r = None
+        for model in self.TTS_PREF:
+            r = rq.post(f"{base}/audio/speech", timeout=60, json={
+                "model": model, "voice": "alloy", "input": text, "response_format": "wav"})
+            if r.status_code in (400, 404) and is_model_error(r.text):
+                continue
+            r.raise_for_status()
+            return r.content
+        r.raise_for_status()
+
+
+ASSIST_SYSTEM = (
+    "Ты помощник русскоязычного специалиста на рабочих созвонах на английском. Его английский пока на "
+    "начальном уровне: ему нужны простые, короткие, естественные английские фразы (уровень A2–B1), которые "
+    "легко произнести. Для каждой английской фразы давай перевод на русский и подсказку произношения "
+    "русскими буквами с ударением (например: «ай ТИНК ит МЭЙКС сэнс»). Имена и названия не переводи. "
+)
+
+PROMPTS = {
+    "reply": "По последним репликам разговора предложи 3 разных варианта ответа от лица пользователя: "
+             "согласие/поддержка, уточняющий вопрос, вежливо выиграть время или нейтральный ответ. 1–2 коротких "
+             "предложения каждый. Верни JSON: {\"context\": \"о чём сейчас говорят и что спросили — 1–2 "
+             "предложения по-русски\", \"replies\": [{\"en\": \"...\", \"ru\": \"...\", \"say\": \"...\"}]}",
+    "say": "Пользователь написал по-русски, что хочет сказать. Дай 2 варианта на английском: самый простой и "
+           "чуть более деловой. Верни JSON: {\"variants\": [{\"en\": \"...\", \"ru\": \"обратный перевод\", "
+           "\"say\": \"...\"}]}",
+    "chat": "Пользователь написал по-русски сообщение для чата созвона (Zoom/Slack/Teams). Переведи на "
+            "естественный деловой английский в заданном тоне, коротко и ясно, без лишних слов. Верни JSON: "
+            "{\"en\": \"...\", \"ru\": \"обратный перевод, чтобы проверить смысл\"}",
+    "explain": "Объясни фрагмент разговора. Дан английский оригинал (из распознавания речи, может содержать "
+               "ошибки) и быстрый синхронный перевод. Верни JSON: {\"en\": \"очищенный английский оригинал\", "
+               "\"ru\": \"точный естественный перевод\", \"meaning\": \"что имелось в виду, простыми словами по-русски, "
+               "1–3 предложения\", \"phrases\": [{\"en\": \"идиома/термин/важное выражение\", \"ru\": \"перевод\", "
+               "\"note\": \"короткое пояснение\"}]}",
+    "missed": "Кратко перескажи по-русски, что обсуждали за этот фрагмент созвона: 3–7 пунктов, что решили, "
+              "что спросили, что важно для пользователя. Без вступлений, только пункты, начинающиеся с «• ».",
+    "summary": "По стенограмме созвона подготовь итоги. Верни JSON: {\"summary_ru\": \"краткое содержание "
+               "по-русски, 3–6 предложений\", \"decisions\": [\"решение (по-русски)\"], \"actions\": [{\"who\": "
+               "\"кто\", \"what\": \"что сделать (по-русски)\", \"when\": \"срок или пусто\"}], \"questions\": "
+               "[\"открытый вопрос (по-русски)\"], \"email_en\": \"короткое письмо-фоллоуап участникам на простом "
+               "деловом английском: благодарность, итоги, задачи, следующие шаги\", \"email_ru\": \"то же письмо "
+               "по-русски\"}. Не выдумывай: если чего-то нет в стенограмме — оставь список пустым.",
+    "words": "Выбери из английской стенограммы созвона 15–25 самых полезных для изучения слов и выражений "
+             "(деловые фразы, идиомы, профессиональные термины), пропусти совсем простые. Верни JSON: "
+             "{\"items\": [{\"en\": \"...\", \"ru\": \"...\", \"say\": \"произношение\", \"example\": \"короткий "
+             "пример из разговора или похожий\"}]}",
+}
+
+
+def play_wav(data):
+    if sys.platform != "win32" or not data:
+        return
+    try:
+        import winsound
+        winsound.PlaySound(data, winsound.SND_MEMORY)
+    except Exception:
+        log_exc("Не удалось проиграть звук")
+
+
+class AssistantWindow:
+    """Окно помощника: «Ответить», «Сказать», «В чат», «Что пропустила», «Итоги», «Слова»."""
+
+    TABS = [("reply", "Ответить"), ("say", "Сказать"), ("chat", "В чат"), ("missed", "Пропустила?"),
+            ("summary", "Итоги"), ("words", "Слова")]
+
+    def __init__(self, ov, tab="reply"):
+        import tkinter as tk
+        from tkinter import ttk
+        self.ov, self.tk, self.ttk = ov, tk, ttk
+        self.f = ov.family
+        w = self.win = tk.Toplevel(ov.root)
+        style_toplevel(w, ov.cfg)
+        w.title("Помощник")
+        w.attributes("-topmost", True)
+        w.geometry("700x640")
+        w.minsize(480, 420)
+        nb = self.nb = ttk.Notebook(w)
+        nb.pack(fill="both", expand=True, padx=8, pady=8)
+        self.pages, self.outs = {}, {}
+        for key, name in self.TABS:
+            pg = ttk.Frame(nb, padding=14)
+            nb.add(pg, text=name)
+            self.pages[key] = pg
+        self._build_reply()
+        self._build_input("say", "Что вы хотите сказать? Пишите по-русски:", "Перевести",
+                          lambda: self.run("say"))
+        self._build_input("chat", "Сообщение в чат — пишите по-русски (английский сразу скопируется):",
+                          "Перевести и скопировать", lambda: self.run("chat"), tone=True)
+        self._build_simple("missed", "Краткий пересказ последних минут разговора.", "Пересказать последние 5 минут",
+                           lambda: self.run("missed"))
+        self._build_simple("summary", "Итоги всей встречи и письмо участникам. Файл сохранится в папку стенограмм.",
+                           "Подготовить итоги", lambda: self.run("summary"))
+        self._build_simple("words", "Полезные слова и выражения из этого звонка.", "Собрать слова",
+                           lambda: self.run("words"))
+        self.select(tab)
+        w.protocol("WM_DELETE_WINDOW", self.close)
+        ov._center_near(w)
+
+    # ---------- построение вкладок
+    def _out(self, pg):
+        tk, ttk = self.tk, self.ttk
+        pal = win_pal(self.ov.cfg)
+        fr = ttk.Frame(pg)
+        fr.pack(fill="both", expand=True, pady=(10, 0))
+        sb = ttk.Scrollbar(fr)
+        sb.pack(side="right", fill="y")
+        t = tk.Text(fr, wrap="word", font=(self.f, 11), bd=0, padx=16, pady=12, yscrollcommand=sb.set,
+                    bg=pal["card"], fg=pal["fg"], relief="flat", cursor="arrow", spacing1=2, spacing3=2,
+                    highlightthickness=1, highlightbackground=pal["border"], highlightcolor=pal["border"],
+                    insertbackground=pal["fg"], selectbackground=pal["accent"])
+        t.pack(fill="both", expand=True)
+        sb.configure(command=t.yview)
+        t.tag_configure("en", font=(self.f, 15, "bold"), foreground=pal["fg"], spacing1=14)
+        t.tag_configure("ru", font=(self.f, 11), foreground=pal["text2"])
+        t.tag_configure("say", font=(self.f, 10), foreground=pal["say"])
+        t.tag_configure("h", font=(self.f, 11, "bold"), foreground=pal["accent"], spacing1=14)
+        t.tag_configure("muted", font=(self.f, 10), foreground=pal["muted"])
+        t.tag_configure("body", font=(self.f, 11), foreground=pal["fg"])
+        t.configure(state="disabled")
+        return t
+
+    def _build_reply(self):
+        ttk, pg = self.ttk, self.pages["reply"]
+        ttk.Label(pg, text="Подскажу, что ответить, по последним репликам разговора (Ctrl+Alt+R).",
+                  wraplength=580).pack(anchor="w")
+        ttk.Button(pg, text="Подсказать ответ", style="Accent.TButton",
+                   command=lambda: self.run("reply")).pack(anchor="w", pady=(8, 0))
+        self.outs["reply"] = self._out(pg)
+
+    def _build_input(self, key, label, btn, cmd, tone=False):
+        tk, ttk, pg = self.tk, self.ttk, self.pages[key]
+        ttk.Label(pg, text=label, wraplength=580).pack(anchor="w")
+        pal = win_pal(self.ov.cfg)
+        box = tk.Text(pg, height=4, wrap="word", font=(self.f, 11), relief="flat", bd=0, padx=10, pady=8,
+                      bg=pal["card"], fg=pal["fg"], insertbackground=pal["fg"], highlightthickness=1,
+                      highlightbackground=pal["border"], highlightcolor=pal["accent"],
+                      selectbackground=pal["accent"])
+        box.pack(fill="x", pady=(6, 8))
+        box.bind("<Control-Return>", lambda e: (cmd(), "break")[1])
+        box.bind("<Control-KeyPress>", lambda e, b=box: self._ctrl_text(e, b))
+        setattr(self, f"box_{key}", box)
+        row = ttk.Frame(pg)
+        row.pack(fill="x")
+        if tone:
+            self.tone = tk.StringVar(value="нейтрально")
+            ttk.Label(row, text="Тон:").pack(side="left")
+            for tn in ("нейтрально", "вежливо", "коротко"):
+                ttk.Radiobutton(row, text=tn, value=tn, variable=self.tone).pack(side="left", padx=4)
+        ttk.Button(row, text=btn, style="Accent.TButton", command=cmd).pack(side="right")
+        ttk.Label(pg, text="Ctrl+Enter — тоже отправить", foreground=pal["muted"]).pack(anchor="e", pady=(4, 0))
+        self.outs[key] = self._out(pg)
+
+    def _ctrl_text(self, e, box):  # Ctrl+V/C/A при русской раскладке
+        try:
+            if e.keycode == 86:
+                box.insert("insert", self.ov.root.clipboard_get())
+                return "break"
+            if e.keycode == 65:
+                box.tag_add("sel", "1.0", "end")
+                return "break"
+            if e.keycode == 67 and box.tag_ranges("sel"):
+                self.copy(box.get("sel.first", "sel.last"), quiet=True)
+                return "break"
+        except Exception:
+            pass
+
+    def _build_simple(self, key, label, btn, cmd):
+        ttk, pg = self.ttk, self.pages[key]
+        ttk.Label(pg, text=label, wraplength=580).pack(anchor="w")
+        ttk.Button(pg, text=btn, style="Accent.TButton", command=cmd).pack(anchor="w", pady=(8, 0))
+        self.outs[key] = self._out(pg)
+
+    def select(self, key):
+        self.nb.select(self.pages[key])
+        if key in ("say", "chat"):
+            getattr(self, f"box_{key}").focus_set()
+        if key == "reply":
+            self.run("reply")
+        self.win.lift()
+        self.win.focus_force()
+
+    def close(self):
+        self.win.destroy()
+
+    # ---------- вывод
+    def write(self, key, parts):
+        """parts: список (текст, тег) или ("btn", подпись, функция)."""
+        t = self.outs[key]
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        for p in parts:
+            if p[0] == "btn":
+                b = self.ttk.Button(t, text=p[1], command=p[2])
+                t.window_create("end", window=b, padx=2, pady=2)
+            else:
+                t.insert("end", p[0], p[1])
+        t.configure(state="disabled")
+        t.see("1.0")
+
+    def busy(self, key, text="Думаю…"):
+        self.write(key, [(text, "muted")])
+
+    def copy(self, text, quiet=False):
+        r = self.ov.root
+        r.clipboard_clear()
+        r.clipboard_append(text)
+        if not quiet:
+            self.ov.set_status("скопировано в буфер обмена — вставьте Ctrl+V")
+
+    def speak(self, text):
+        def job():
+            try:
+                play_wav(self.ov.assistant.tts(text))
+            except Exception as e:
+                log_exc("Озвучка не удалась")
+                self.ov.ui_q.put(("status", f"озвучка: {friendly_error(e)}", True))
+        threading.Thread(target=job, daemon=True).start()
+
+    def phrase(self, en, ru="", say=""):
+        out = [(en + "\n", "en")]
+        if ru:
+            out.append((ru + "\n", "ru"))
+        if say:
+            out.append((say + "\n", "say"))
+        out += [("btn", "Копировать", lambda: self.copy(en)), ("btn", "Прослушать", lambda: self.speak(en)),
+                ("\n", "body")]
+        return out
+
+    # ---------- запросы
+    def run(self, key):
+        ov = self.ov
+        if key in ("say", "chat"):
+            text = getattr(self, f"box_{key}").get("1.0", "end").strip()
+            if not text:
+                self.write(key, [("Сначала напишите текст по-русски.", "muted")])
+                return
+        else:
+            text = ""
+        tone = self.tone.get() if key == "chat" else ""
+        minutes = 3 if key == "reply" else 5 if key == "missed" else None
+        convo = ov.conversation(minutes=minutes)
+        if key in ("reply", "missed", "summary", "words") and not convo.strip():
+            self.write(key, [("Пока нечего анализировать: в разговоре ещё не было речи.", "muted")])
+            return
+        self.busy(key, "Готовлю… (несколько секунд)")
+
+        def job():
+            try:
+                sys_msg = ASSIST_SYSTEM + ov.assistant.context_block()
+                if key == "reply":
+                    res = ov.assistant.chat(sys_msg + "\n" + PROMPTS["reply"], "Разговор:\n" + convo, True)
+                elif key == "say":
+                    res = ov.assistant.chat(sys_msg + "\n" + PROMPTS["say"], text, True)
+                elif key == "chat":
+                    res = ov.assistant.chat(sys_msg + "\n" + PROMPTS["chat"], f"Тон: {tone}\nСообщение: {text}", True)
+                elif key == "missed":
+                    res = ov.assistant.chat(sys_msg + "\n" + PROMPTS["missed"], "Фрагмент:\n" + convo)
+                elif key == "summary":
+                    res = ov.assistant.chat(sys_msg + "\n" + PROMPTS["summary"], "Стенограмма:\n" + convo, True)
+                else:
+                    en_only = ov.conversation(en_only=True)
+                    res = ov.assistant.chat(sys_msg + "\n" + PROMPTS["words"], "Стенограмма:\n" + (en_only or convo), True)
+                ov.root.after(0, lambda: self.show(key, res))
+            except Exception as e:
+                log_exc(f"Помощник ({key}) не ответил")
+                err = friendly_error(e)
+                ov.root.after(0, lambda: self.write(key, [(f"Не получилось: {err}", "muted")]))
+        threading.Thread(target=job, daemon=True).start()
+
+    def show(self, key, res):
+        if not self.win.winfo_exists():
+            return
+        if key == "reply":
+            parts = [("О чём речь: " + str(res.get("context", "")) + "\n", "muted")]
+            for r in res.get("replies", [])[:4]:
+                parts += self.phrase(r.get("en", ""), r.get("ru", ""), r.get("say", ""))
+            parts += [("\n", "body"), ("btn", "Ещё варианты", lambda: self.run("reply"))]
+        elif key == "say":
+            parts = []
+            for r in res.get("variants", [])[:3]:
+                parts += self.phrase(r.get("en", ""), r.get("ru", ""), r.get("say", ""))
+        elif key == "chat":
+            en = res.get("en", "")
+            self.copy(en)
+            parts = [("Скопировано — вставьте в чат: Ctrl+V\n", "muted")] + \
+                self.phrase(en, "Смысл: " + res.get("ru", ""))
+        elif key == "missed":
+            parts = [(res + "\n", "body")]
+        elif key == "summary":
+            parts, text = self._summary_parts(res)
+            self._save("итоги", text)
+            parts.insert(0, ("Сохранено в папку стенограмм.\n", "muted"))
+        else:
+            parts, lines = [], []
+            for it in res.get("items", []):
+                parts += [(it.get("en", "") + "\n", "en"), (it.get("ru", "") + "\n", "ru")]
+                if it.get("say"):
+                    parts.append((it["say"] + "\n", "say"))
+                if it.get("example"):
+                    parts.append(("  " + it["example"] + "\n", "muted"))
+                lines.append(f"{it.get('en', '')} — {it.get('ru', '')}  ({it.get('say', '')})\n   {it.get('example', '')}")
+            text = "СЛОВА И ВЫРАЖЕНИЯ ЗВОНКА\n\n" + "\n".join(lines)
+            self._save("слова", text)
+            parts = [("Сохранено в папку стенограмм.\n", "muted"),
+                     ("btn", "Копировать список", lambda: self.copy(text)), ("\n", "body")] + parts
+        self.write(key, parts)
+
+    def _summary_parts(self, r):
+        def lst(items):
+            return "".join(f"• {x}\n" for x in items) or "—\n"
+        actions = [f"{a.get('who', '') or '?'}: {a.get('what', '')}" + (f" (срок: {a['when']})" if a.get("when") else "")
+                   for a in r.get("actions", [])]
+        email_en, email_ru = r.get("email_en", ""), r.get("email_ru", "")
+        text = (f"ИТОГИ ВСТРЕЧИ — {time.strftime('%d.%m.%Y %H:%M')}\n\n{r.get('summary_ru', '')}\n\n"
+                f"РЕШЕНИЯ\n{lst(r.get('decisions', []))}\nЗАДАЧИ\n{lst(actions)}\nОТКРЫТЫЕ ВОПРОСЫ\n"
+                f"{lst(r.get('questions', []))}\nПИСЬМО (EN)\n{email_en}\n\nПИСЬМО (RU)\n{email_ru}\n")
+        parts = [("Кратко\n", "h"), (r.get("summary_ru", "") + "\n", "body"),
+                 ("Решения\n", "h"), (lst(r.get("decisions", [])), "body"),
+                 ("Задачи\n", "h"), (lst(actions), "body"),
+                 ("Открытые вопросы\n", "h"), (lst(r.get("questions", [])), "body"),
+                 ("Письмо участникам (EN)\n", "h"), (email_en + "\n", "body"),
+                 ("btn", "Копировать письмо EN", lambda: self.copy(email_en)), ("\n", "body"),
+                 ("Письмо по-русски\n", "h"), (email_ru + "\n", "body"),
+                 ("btn", "Копировать итоги целиком", lambda: self.copy(text))]
+        return parts, text
+
+    def _save(self, kind, text):
+        try:
+            d = os.path.join(BASE, "transcripts")
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, f"{kind}_{time.strftime('%Y-%m-%d_%H-%M')}.txt"), "w", encoding="utf-8") as f:
+                f.write(text)
+        except Exception:
+            log_exc("Не удалось сохранить файл помощника")
+
+
+class ExplainWindow:
+    """Щелчок по абзацу: английский оригинал, точный перевод и объяснение."""
+
+    def __init__(self, ov, para):
+        import tkinter as tk
+        from tkinter import ttk
+        self.ov = ov
+        w = self.win = tk.Toplevel(ov.root)
+        style_toplevel(w, ov.cfg)
+        w.title("Что это значит?")
+        w.attributes("-topmost", True)
+        w.geometry("600x480")
+        aw = AssistantWindow.__new__(AssistantWindow)  # используем вывод и кнопки помощника
+        aw.ov, aw.tk, aw.ttk, aw.f, aw.win = ov, tk, ttk, ov.family, w
+        aw.outs = {}
+        fr = ttk.Frame(w, padding=8)
+        fr.pack(fill="both", expand=True)
+        aw.outs["explain"] = aw._out(fr)
+        self.aw = aw
+        en = ov.english_for(para)
+        aw.write("explain", [("Перевод в субтитрах:\n", "muted"), (para["text"] + "\n", "body"),
+                             ("\nРазбираю…", "muted")])
+        ov._center_near(w)
+
+        def job():
+            try:
+                user = (f"Английский оригинал: {en}\n" if en else "Английский оригинал не распознан.\n") + \
+                       f"Синхронный перевод: {para['text']}"
+                res = ov.assistant.chat(ASSIST_SYSTEM + ov.assistant.context_block() + "\n" + PROMPTS["explain"],
+                                        user, True)
+                ov.root.after(0, lambda: self.show(res, para))
+            except Exception as e:
+                log_exc("Объяснение не удалось")
+                err = friendly_error(e)
+                ov.root.after(0, lambda: aw.write("explain", [(f"Не получилось: {err}", "muted")]))
+        threading.Thread(target=job, daemon=True).start()
+
+    def show(self, r, para):
+        if not self.win.winfo_exists():
+            return
+        aw = self.aw
+        parts = []
+        if r.get("en"):
+            parts += [("Оригинал\n", "h")] + aw.phrase(r["en"])
+        parts += [("Точный перевод\n", "h"), (r.get("ru", "") + "\n", "body"),
+                  ("Что имелось в виду\n", "h"), (r.get("meaning", "") + "\n", "body")]
+        if r.get("phrases"):
+            parts.append(("Выражения\n", "h"))
+            for p in r["phrases"]:
+                parts += [(p.get("en", "") + " — ", "body"), (p.get("ru", "") + "\n", "ru")]
+                if p.get("note"):
+                    parts.append(("   " + p["note"] + "\n", "muted"))
+        aw.write("explain", parts)
 
 
 # ================================================================ запуск
